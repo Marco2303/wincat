@@ -1,7 +1,7 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
  *          in the console, with syntax highlighting for C, C++, Python,
- *          JavaScript, Rust, PowerShell and batch (.bat / .cmd) sources.
+ *          JavaScript, Rust, PowerShell, batch (.bat / .cmd) and C# sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -58,7 +58,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.8.0"
+#define WINCAT_VERSION  "1.9.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -94,7 +94,8 @@ static void print_help(void)
 "Print the contents of one or more FILEs to standard output, one after the\n"
 "other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp),\n"
 "Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs), Rust (.rs),\n"
-"PowerShell (.ps1, .psm1, .psd1) and batch (.bat, .cmd) sources.\n"
+"PowerShell (.ps1, .psm1, .psd1), batch (.bat, .cmd) and C# (.cs, .csx)\n"
+"sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -2514,6 +2515,386 @@ static void colorize_bat(const char *line, size_t len, int colored)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * C# (.cs, .csx)
+ *
+ * Same palette, mapped the way VS Code Dark+ colors C#:
+ *   - control flow (if, foreach, switch, return, try, await, yield...)
+ *     and preprocessor directives (#region, #if) purple;
+ *   - all other keywords, built-in types included (int, string, var,
+ *     public, class, new, null, true...) blue;
+ *   - type names teal: after class / struct / interface / enum / record /
+ *     new / is / as, generic types (List<int>), declarations (Person p),
+ *     attributes ([Serializable]) and well-known .NET types (Console,
+ *     Task, Exception...);
+ *   - method names and calls yellow; UPPER_CASE constants bright blue;
+ *   - strings "..." with escapes, verbatim @"..." and raw """...""" over
+ *     several lines, interpolated $"...{expr}..." with blue braces, chars
+ *     'x'; numbers (1_000, 0xFF, 2.5m, 10L); comments //, /// and block
+ *     comments over several lines.
+ * An open block comment, verbatim or raw string goes on to the next line.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow (purple in Dark+). */
+static const char *const cs_control[] = {
+    "if", "else", "switch", "case", "default", "for", "foreach", "while",
+    "do", "break", "continue", "return", "goto", "try", "catch", "finally",
+    "throw", "yield", "await", "when"
+};
+
+/* Other keywords and built-in types (blue in Dark+). */
+static const char *const cs_keywords[] = {
+    "abstract", "as", "base", "bool", "byte", "char", "checked", "class",
+    "const", "decimal", "delegate", "double", "enum", "event", "explicit",
+    "extern", "false", "fixed", "float", "implicit", "in", "int",
+    "interface", "internal", "is", "lock", "long", "namespace", "new",
+    "null", "object", "operator", "out", "override", "params", "private",
+    "protected", "public", "readonly", "ref", "sbyte", "sealed", "short",
+    "sizeof", "stackalloc", "static", "string", "struct", "this", "true",
+    "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using",
+    "virtual", "void", "volatile", "var", "dynamic", "async", "record",
+    "init", "get", "set", "value", "nameof", "where", "global", "partial",
+    "required", "nint", "nuint", "with", "and", "or", "not", "file",
+    "scoped", "add", "remove", "select", "from", "orderby", "group", "into",
+    "join", "let", "on", "equals", "by", "ascending", "descending"
+};
+
+/* Well-known .NET types (teal in Dark+). */
+static const char *const cs_types[] = {
+    "Console", "String", "Object", "Math", "Convert", "DateTime",
+    "TimeSpan", "Guid", "Task", "List", "Dictionary", "HashSet", "Queue",
+    "Stack", "IEnumerable", "IList", "IDictionary", "Exception",
+    "ArgumentException", "ArgumentNullException", "InvalidOperationException",
+    "NotImplementedException", "File", "Path", "Directory", "Stream",
+    "StringBuilder", "Encoding", "Regex", "Environment", "Thread",
+    "CancellationToken", "Action", "Func", "Span", "Nullable", "Enumerable",
+    "Array", "Int32", "Int64", "Boolean", "Double", "Decimal", "Char",
+    "Byte", "Type", "Attribute", "EventArgs", "EventHandler"
+};
+
+/* Keywords after which a type name follows. */
+static const char *const cs_type_after[] = {
+    "class", "struct", "interface", "enum", "record", "new", "is", "as",
+    "typeof", "nameof", "where"
+};
+
+static int cs_in_block_comment; /* a block comment is open */
+static int cs_string;           /* open string: 'v' verbatim, 'r' raw, 0 none */
+static int cs_string_interp;    /* the open string is interpolated */
+static int cs_raw_quotes;       /* number of quotes closing the raw string */
+static int cs_expect_type;      /* after class, new...: a type name follows */
+
+static void colorize_cs_reset(void)
+{
+    cs_in_block_comment = 0;
+    cs_string = 0;
+    cs_string_interp = 0;
+    cs_raw_quotes = 0;
+    cs_expect_type = 0;
+}
+
+/*
+ * Prints the body of a C# string from line[*i] up to and including its
+ * end. kind: 'n' normal "..." (backslash escapes), 'v' verbatim @"..."
+ * ("" is a quote), 'r' raw """...""" (cs_raw_quotes quotes close it).
+ * With interp, {expr} holes get blue braces and {{ }} are escapes.
+ * Returns 1 if the string was closed on this line.
+ */
+static int print_cs_string(const char *line, size_t len, size_t *i, char kind,
+                           int interp, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    while (j < len) {
+        char c = line[j];
+        if (c == '"') {
+            if (kind == 'v' && j + 1 < len && line[j + 1] == '"') {
+                print_token(colored, COL_STRING, line + start, j - start);
+                print_token(colored, COL_ESCAPE, line + j, 2);
+                j += 2;
+                start = j;
+                continue;
+            }
+            size_t q = 1;
+            if (kind == 'r') {
+                while (j + q < len && line[j + q] == '"') {
+                    q++;
+                }
+                if ((int)q < cs_raw_quotes) {
+                    j += q;
+                    continue;
+                }
+                q = (size_t)cs_raw_quotes;
+            }
+            j += q;
+            print_token(colored, COL_STRING, line + start, j - start);
+            *i = j;
+            return 1;
+        }
+        if (kind == 'n' && c == '\\' && j + 1 < len) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            size_t esc = j;
+            j += 2;
+            char e = line[j - 1];
+            int digits = (e == 'x') ? 4 : (e == 'u') ? 4 : (e == 'U') ? 8 : 0;
+            for (int k = 0; k < digits && j < len && isxdigit((unsigned char)line[j]); k++) {
+                j++;
+            }
+            print_token(colored, COL_ESCAPE, line + esc, j - esc);
+            start = j;
+            continue;
+        }
+        if (interp && (c == '{' || c == '}')) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            if (kind != 'r' && j + 1 < len && line[j + 1] == c) {
+                print_token(colored, COL_ESCAPE, line + j, 2);  /* {{ }} */
+                j += 2;
+            } else if (c == '{') {
+                size_t k = j + 1;
+                int depth = 1;
+                while (k < len) {
+                    if (line[k] == '{') {
+                        depth++;
+                    } else if (line[k] == '}' && --depth == 0) {
+                        break;
+                    } else if (line[k] == '"' && kind == 'n') {
+                        break;
+                    }
+                    k++;
+                }
+                print_token(colored, COL_KEYWORD, line + j, 1);
+                print_token(colored, COL_VARIABLE, line + j + 1, k - j - 1);
+                j = k;
+                if (j < len && line[j] == '}') {
+                    print_token(colored, COL_KEYWORD, line + j, 1);
+                    j++;
+                }
+            } else {
+                print_token(colored, COL_STRING, line + j, 1);
+                j++;
+            }
+            start = j;
+            continue;
+        }
+        j++;
+    }
+    print_token(colored, COL_STRING, line + start, len - start);
+    *i = len;
+    return 0;
+}
+
+static void colorize_cs(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+    int at_line_start = 1;
+
+    if (cs_in_block_comment) {
+        cs_in_block_comment = !print_block_comment(line, len, &i, 0, colored);
+        at_line_start = 0;
+    } else if (cs_string != 0) {
+        if (print_cs_string(line, len, &i, (char)cs_string, cs_string_interp, colored)) {
+            cs_string = 0;
+        }
+        at_line_start = 0;
+    }
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* Comments. */
+        if (c == '/' && i + 1 < len && line[i + 1] == '/') {
+            print_token(colored, COL_COMMENT, line + i, len - i);
+            break;
+        }
+        if (c == '/' && i + 1 < len && line[i + 1] == '*') {
+            cs_in_block_comment = !print_block_comment(line, len, &i, 2, colored);
+            at_line_start = 0;
+            continue;
+        }
+
+        /* Preprocessor directive: the whole line (#region Name, #if DEBUG). */
+        if (c == '#' && at_line_start) {
+            print_token(colored, COL_CONTROL, line + i, len - i);
+            break;
+        }
+
+        /* Attribute at the start of a line: [Serializable], [Fact]. */
+        if (c == '[' && at_line_start && i + 1 < len &&
+            (isalpha((unsigned char)line[i + 1]) || line[i + 1] == '_')) {
+            size_t j = i + 1;
+            while (j < len && (isalnum((unsigned char)line[j]) || line[j] == '_' || line[j] == '.' ||
+                               line[j] == ':')) {
+                j++;
+            }
+            print_token(colored, COL_PUNCT, line + i, 1);
+            print_token(colored, COL_TYPE, line + i + 1, j - i - 1);
+            i = j;
+            at_line_start = 0;
+            continue;
+        }
+        at_line_start = 0;
+
+        /* Strings: "...", @"...", $"...", $@"...", @$"...", """...""". */
+        if (c == '"' || ((c == '@' || c == '$') && i + 1 < len)) {
+            size_t p = i;
+            int verbatim = 0, interp = 0;
+            while (p < len && (line[p] == '@' || line[p] == '$') && p - i < 4) {
+                if (line[p] == '@') {
+                    verbatim = 1;
+                } else {
+                    interp = 1;
+                }
+                p++;
+            }
+            if (p < len && line[p] == '"') {
+                size_t q = 0;
+                while (p + q < len && line[p + q] == '"') {
+                    q++;
+                }
+                char kind = verbatim ? 'v' : 'n';
+                size_t open_len = 1;
+                if (q >= 3) {                 /* raw string literal */
+                    kind = 'r';
+                    cs_raw_quotes = (int)q;
+                    open_len = q;
+                } else if (q == 2 && kind == 'n') {
+                    open_len = 2;             /* "" : an empty string */
+                }
+                print_token(colored, COL_KEYWORD, line + i, p - i);   /* @ $ */
+                print_token(colored, COL_STRING, line + p, open_len);
+                i = p + open_len;
+                if (open_len == 2) {
+                    continue;
+                }
+                if (!print_cs_string(line, len, &i, kind, interp, colored) && kind != 'n') {
+                    cs_string = kind;
+                    cs_string_interp = interp;
+                }
+                cs_expect_type = 0;
+                continue;
+            }
+        }
+
+        /* Char literal: 'x', '\n', '\u00e8'. */
+        if (c == '\'') {
+            size_t j = i + 1;
+            if (j < len && line[j] == '\\') {
+                j += 2;
+            } else {
+                j++;
+            }
+            while (j < len && line[j] != '\'' && j - i < 10) {
+                j++;
+            }
+            if (j < len) {
+                j++;
+            }
+            print_token(colored, COL_STRING, line + i, j - i);
+            i = j;
+            continue;
+        }
+
+        /* Identifier (also @keyword used as a name). */
+        if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80 ||
+            (c == '@' && i + 1 < len && (isalpha((unsigned char)line[i + 1]) || line[i + 1] == '_'))) {
+            size_t start = i++;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_' ||
+                               (unsigned char)line[i] >= 0x80)) {
+                i++;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+            size_t k = i;
+            while (k < len && (line[k] == ' ' || line[k] == '\t')) {
+                k++;
+            }
+            char next = k < len ? line[k] : '\0';
+            int member = (start > 0 && line[start - 1] == '.');
+            /* "Name ident" with a space between: a declaration, Name is a type. */
+            int declaration = (k > i && (isalpha((unsigned char)next) || next == '_'));
+            /* A capitalized name right after '<' is a generic argument: List<Person>. */
+            size_t b = start;
+            while (b > 0 && (line[b - 1] == ' ' || line[b - 1] == '\t')) {
+                b--;
+            }
+            int generic_arg = (b > 0 && line[b - 1] == '<' && isupper((unsigned char)w[0]));
+
+            int color;
+            if (!member && WORD_IN(cs_control, w, n)) {
+                color = COL_CONTROL;
+            } else if (!member && WORD_IN(cs_keywords, w, n)) {
+                color = COL_KEYWORD;
+            } else if (cs_expect_type) {
+                color = COL_TYPE;
+            } else if (next == '(') {
+                color = COL_FUNCTION;
+            } else if (is_constant_name(w, n)) {
+                color = COL_CONSTANT;
+            } else if (WORD_IN(cs_types, w, n) || next == '<' || generic_arg ||
+                       (declaration && isupper((unsigned char)w[0]) && !member)) {
+                color = COL_TYPE;
+            } else {
+                color = COL_VARIABLE;
+            }
+            cs_expect_type = !member && WORD_IN(cs_type_after, w, n);
+            print_token(colored, color, w, n);
+            continue;
+        }
+        cs_expect_type = 0;
+
+        /* Number: 42, 1_000, 0xFF, 0b1010, 2.5m, 3.14f, 10L, 1e-3. */
+        if (isdigit((unsigned char)c) ||
+            (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1]))) {
+            size_t start = i;
+            int hex = (c == '0' && i + 1 < len && (line[i + 1] == 'x' || line[i + 1] == 'X'));
+            int dot = 0;
+            while (i < len) {
+                char d = line[i];
+                if (isalnum((unsigned char)d) || d == '_') {
+                    i++;
+                } else if (d == '.' && !dot && !hex && i + 1 < len && isdigit((unsigned char)line[i + 1])) {
+                    dot = 1;
+                    i++;
+                } else if ((d == '+' || d == '-') && !hex && (line[i - 1] == 'e' || line[i - 1] == 'E')) {
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            print_token(colored, COL_NUMBER, line + start, i - start);
+            continue;
+        }
+
+        /* Run of operators and punctuation. */
+        {
+            size_t start = i;
+            while (i < len) {
+                char d = line[i];
+                if (d == ' ' || d == '\t' || d == '"' || d == '\'' || d == '_' || d == '@' ||
+                    d == '$' || isalnum((unsigned char)d) || !ispunct((unsigned char)d)) {
+                    break;
+                }
+                if (d == '/' && i + 1 < len && (line[i + 1] == '/' || line[i + 1] == '*')) {
+                    break;
+                }
+                i++;
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            print_token(colored, COL_PUNCT, line + start, i - start);
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -2554,6 +2935,8 @@ static const struct Language {
     { ".psd1", "PowerShell", colorize_ps, colorize_ps_reset },
     { ".bat", "Batch",  colorize_bat, NULL },
     { ".cmd", "Batch",  colorize_bat, NULL },
+    { ".cs",  "C#",     colorize_cs, colorize_cs_reset },
+    { ".csx", "C#",     colorize_cs, colorize_cs_reset },
 };
 
 /* Returns the language matching the file extension, or NULL. */

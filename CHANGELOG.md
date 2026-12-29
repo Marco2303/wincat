@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.9.0] - 2026-12-29
+
+### Added
+
+- C# syntax highlighting for `.cs` and `.csx` files, in the VS Code *Dark+* colors: control keywords and preprocessor directives, all other keywords and built-in types, type names (declarations, generics, `new`, attributes, well-known .NET types), methods and calls, constants, numbers with suffixes, comments, and strings in all their forms: escapes, verbatim `@"..."` and raw `"""..."""` strings over several lines, interpolated `$"...{expr}..."` strings.
+
 ## [1.8.0] - 2026-12-29
 
 ### Added
@@ -78,6 +84,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.9.0]: https://github.com/Marco2303/wincat/releases/tag/v1.9.0
 [1.8.0]: https://github.com/Marco2303/wincat/releases/tag/v1.8.0
 [1.7.0]: https://github.com/Marco2303/wincat/releases/tag/v1.7.0
 [1.6.0]: https://github.com/Marco2303/wincat/releases/tag/v1.6.0
