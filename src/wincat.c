@@ -1,6 +1,7 @@
 /*
- * wincat.c - a small Windows command-line tool for reviewing one or more text
- *           files on screen, with syntax highlighting for C/C++ sources.
+ * wincat - a Windows command-line tool for reviewing one or more text files
+ *          in the console, with syntax highlighting for C/C++ sources.
+ *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
  * AI used: Neutrino-2 (model neutrino-2, provider neutrino), in the OpenCode harness
@@ -8,26 +9,28 @@
  *
  * License: MIT (see the LICENSE file)
  *
- * Build:   gcc -O2 -s -static src/wincat.c -o bin/wincat.exe   (MSYS2 UCRT64 / MinGW-w64)
- *          or run build.cmd from the project root
- * Usage:   wincat <file> [file ...]
+ * Build:   make                  (MSYS2 / any POSIX make, see Makefile)
+ *          build.cmd             (plain cmd, gcc in PATH)
+ * Usage:   cat [OPTION]... FILE...   (see "cat --help")
  *
  * Code comments and documentation are in English; the program's user-facing
  * messages and help text are in Italian.
  *
- * Syntax highlighting:
- *   - When the file being printed has a recognized extension (.c, .cpp), the
- *     source is printed with syntax highlighting in the colors of the
- *     Visual Studio Code "Dark+" theme (256-color ANSI approximation).
- *   - Colors are enabled at runtime when standard output is a Windows console
- *     (PowerShell or cmd/DOS): the program turns on
- *     ENABLE_VIRTUAL_TERMINAL_PROCESSING so the console interprets ANSI codes.
- *     When the output is redirected to a file or pipe, the text is plain.
- *     The COMMTYPE variable ("PowerShell", "PowerShellCore", "CMD") forces
- *     colors on; NO_COLOR forces them off.
- *   - The coloring is implemented as a table of languages (extension -> colorize
- *     function), so additional languages can be added by appending entries.
- *   - The executable is atomic: no external files are required for coloring.
+ * Overview:
+ *   - Options are parsed Unix-style: short options can be combined ("-nE"),
+ *     long options start with "--", "--" ends the options and "-" means
+ *     standard input.
+ *   - Every output byte of a file goes through emit(), so -T (show tabs) also
+ *     works on highlighted sources.
+ *   - Line-level options (-n, -b, -s, -E) are handled in print_stream(); the
+ *     colorizers only see the line content, without its terminator.
+ *   - Syntax highlighting uses the colors of the Visual Studio Code "Dark+"
+ *     theme (256-color ANSI approximation). Languages are listed in the
+ *     languages[] table (extension -> colorize function), so new ones can be
+ *     added by appending entries.
+ *   - On Windows the program turns on ENABLE_VIRTUAL_TERMINAL_PROCESSING so
+ *     that both PowerShell and cmd interpret the ANSI color codes.
+ *   - The executable is self-contained: no external files are needed.
  */
 
 #include <stdio.h>
@@ -46,56 +49,130 @@
 #define _stricmp strcasecmp
 #endif
 
+/* Version information (Semantic Versioning, see CHANGELOG.md). */
+#define PROGRAM_NAME    "cat"
+#define PACKAGE_NAME    "wincat"
+#define WINCAT_VERSION  "1.0.0"
+#define PROJECT_URL     "https://github.com/Marco2303/wincat"
+
+/* Exit codes. */
+enum {
+    EXIT_OK         = 0,
+    EXIT_USAGE      = 1, /* invalid option or argument */
+    EXIT_OPEN_ERROR = 2, /* at least one file could not be opened */
+    EXIT_READ_ERROR = 3  /* read error on at least one file */
+};
+
+/* When to use colors (--color=WHEN). */
+enum ColorMode { COLOR_AUTO, COLOR_ALWAYS, COLOR_NEVER };
+
+/* Command-line options. */
+static struct {
+    int number;          /* -n: number all output lines */
+    int number_nonblank; /* -b: number non-empty lines (overrides -n) */
+    int squeeze_blank;   /* -s: collapse runs of empty lines into one */
+    int show_ends;       /* -E: print '$' at the end of each line */
+    int show_tabs;       /* -T: print TAB characters as "^I" */
+    int no_header;       /* -q: no "--- Contenuto di ..." header */
+    enum ColorMode color;
+} opt = { 0, 0, 0, 0, 0, 0, COLOR_AUTO };
+
 /*
- * Prints the help message to standard output.
+ * Prints the full help text (Unix style) to standard output.
  */
 static void print_help(void)
 {
-    printf("Uso: wincat <file> [file ...]\n\n");
-    printf("  Legge uno o piu' file di testo e ne stampa il contenuto a schermo,\n");
-    printf("  con la sintassi colorata per i sorgenti C/C++ (.c, .cpp).\n\n");
-    printf("Esempi:\n");
-    printf("  wincat documento.txt\n");
-    printf("  wincat main.c utils.c utils.h\n");
-    printf("  wincat C:\\percorso\\file.txt\n");
-    printf("\nOpzioni:\n");
-    printf("  --help   Mostra questo messaggio\n");
+    printf(
+"Uso: " PROGRAM_NAME " [OPZIONE]... FILE...\n"
+"Stampa il contenuto di uno o piu' FILE sullo standard output, uno dopo\n"
+"l'altro, con la sintassi colorata per i sorgenti C/C++ (.c, .cpp).\n"
+"Ogni file e' preceduto da una riga di intestazione con il suo percorso.\n"
+"\n"
+"Se FILE e' -, legge lo standard input.\n"
+"\n"
+"Opzioni:\n"
+"  -A, --show-all           equivale a -ET\n"
+"  -b, --number-nonblank    numera le righe non vuote; prevale su -n\n"
+"  -E, --show-ends          mostra $ alla fine di ogni riga\n"
+"  -n, --number             numera tutte le righe in output\n"
+"  -q, --no-header          non stampa l'intestazione prima di ogni file\n"
+"  -s, --squeeze-blank      riduce piu' righe vuote consecutive a una sola\n"
+"  -T, --show-tabs          mostra i caratteri TAB come ^I\n"
+"      --color[=QUANDO]     colora la sintassi: QUANDO e' 'auto' (predefinito),\n"
+"                             'always' o 'never'; senza QUANDO vale 'always'\n"
+"  -h, --help               mostra questo aiuto ed esce\n"
+"  -V, --version            mostra le informazioni sulla versione ed esce\n"
+"\n"
+"Le opzioni brevi si possono combinare (-nE equivale a -n -E); dopo --\n"
+"tutti gli argomenti sono trattati come nomi di file.\n"
+"\n"
+"Con --color=auto i colori si usano solo se l'output e' la console di\n"
+"Windows (PowerShell o cmd); in un file o in una pipe il testo e' in chiaro.\n"
+"\n"
+"Esempi:\n"
+"  " PROGRAM_NAME " main.c            mostra main.c con la sintassi colorata\n"
+"  " PROGRAM_NAME " -n a.c b.h        mostra a.c e b.h numerando le righe\n"
+"  " PROGRAM_NAME " -qs note.txt      mostra note.txt senza intestazione e\n"
+"                        senza righe vuote ripetute\n"
+"  " PROGRAM_NAME " --color=never x.c > out.txt\n"
+"                        salva x.c in out.txt senza codici colore\n"
+"\n"
+"Variabili d'ambiente:\n"
+"  NO_COLOR      se impostata, disattiva i colori con --color=auto\n"
+"\n"
+"Stato di uscita:\n"
+"  0  tutti i file sono stati stampati\n"
+"  1  opzione o argomento non valido\n"
+"  2  impossibile aprire almeno un file\n"
+"  3  errore di lettura su almeno un file\n"
+"\n"
+"Sito del progetto: <" PROJECT_URL ">\n");
 }
 
 /*
- * Decides once, at startup, whether ANSI color codes can be written.
- * Returns 1 if colors are enabled, 0 otherwise.
- *
- *   1. NO_COLOR set                      -> 0 (user explicitly disabled colors)
- *   2. COMMTYPE = PowerShell / PowerShellCore / CMD -> 1 (forced, e.g. tests)
- *   3. stdout is not a console (redirected to a file or pipe) -> 0
- *   4. stdout is a console: enable ENABLE_VIRTUAL_TERMINAL_PROCESSING.
- *      This works in both PowerShell and cmd on Windows 10+; without it the
- *      classic console (conhost) prints the escape codes as garbage.
- *      If the console refuses (very old Windows) -> 0.
- *
- * Note: PSModulePath and ComSpec are not useful for detection, because they
- * are defined in every Windows process regardless of the parent shell.
+ * Prints the version text (GNU style) to standard output.
  */
-static int shell_supports_ansi(void)
+static void print_version(void)
 {
-    if (getenv("NO_COLOR") != NULL) {
-        return 0;
-    }
+    printf(
+PROGRAM_NAME " (" PACKAGE_NAME ") " WINCAT_VERSION "\n"
+"Copyright (c) 2026 Marco Tosti.\n"
+"Licenza MIT: <https://opensource.org/licenses/MIT>.\n"
+"Questo e' software libero: puoi modificarlo e ridistribuirlo.\n"
+"Non c'e' ALCUNA GARANZIA, nei limiti permessi dalla legge.\n"
+"\n"
+"Scritto da Marco Tosti.\n");
+}
 
-    const char *comtype = getenv("COMMTYPE");
-    if (comtype != NULL &&
-        (strcmp(comtype, "PowerShell") == 0 ||
-         strcmp(comtype, "PowerShellCore") == 0 ||
-         strcmp(comtype, "CMD") == 0)) {
-        return 1;
+/*
+ * Prints a usage error (Unix style) to standard error, with an optional
+ * hint line (NULL for none) before the pointer to --help.
+ */
+static void usage_error(const char *message, const char *argument, const char *hint)
+{
+    fprintf(stderr, PROGRAM_NAME ": %s '%s'\n", message, argument);
+    if (hint != NULL) {
+        fprintf(stderr, "%s\n", hint);
     }
+    fprintf(stderr, "Usare '" PROGRAM_NAME " --help' per ulteriori informazioni.\n");
+}
 
+/*
+ * Turns on ANSI escape processing when standard output is a console.
+ * Returns 1 if the console will interpret ANSI codes, 0 otherwise (output
+ * redirected to a file or pipe, or a console too old to support them).
+ *
+ * On Windows, ENABLE_VIRTUAL_TERMINAL_PROCESSING works in both PowerShell and
+ * cmd (Windows 10+); without it the classic console prints the escape codes
+ * as garbage.
+ */
+static int enable_console_ansi(void)
+{
 #ifdef _WIN32
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD mode = 0;
     if (out == INVALID_HANDLE_VALUE || out == NULL || !GetConsoleMode(out, &mode)) {
-        return 0; /* Not a console: redirected output stays plain. */
+        return 0;
     }
     if (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) {
         return 1;
@@ -107,7 +184,66 @@ static int shell_supports_ansi(void)
 }
 
 /*
- * Prints a single colored token with its ANSI color. Empty tokens print nothing.
+ * Decides once, at startup, whether ANSI color codes are written.
+ *
+ *   --color=never   -> 0
+ *   --color=always  -> 1 (escape processing is enabled if stdout is a console)
+ *   --color=auto:
+ *     NO_COLOR set                               -> 0
+ *     COMMTYPE = PowerShell / PowerShellCore / CMD -> 1 (forced, e.g. tests)
+ *     otherwise                                  -> 1 only if stdout is a
+ *                                                   console that accepts ANSI
+ *
+ * Note: PSModulePath and ComSpec cannot tell the shell apart, because they
+ * are defined in every Windows process regardless of the parent shell.
+ */
+static int colors_enabled(enum ColorMode mode)
+{
+    if (mode == COLOR_NEVER) {
+        return 0;
+    }
+    if (mode == COLOR_ALWAYS) {
+        enable_console_ansi();
+        return 1;
+    }
+    if (getenv("NO_COLOR") != NULL) {
+        return 0;
+    }
+    const char *comtype = getenv("COMMTYPE");
+    if (comtype != NULL &&
+        (strcmp(comtype, "PowerShell") == 0 ||
+         strcmp(comtype, "PowerShellCore") == 0 ||
+         strcmp(comtype, "CMD") == 0)) {
+        enable_console_ansi();
+        return 1;
+    }
+    return enable_console_ansi();
+}
+
+/*
+ * Writes n bytes of file content to standard output. With -T, TAB
+ * characters are written as "^I". All file content goes through here.
+ */
+static void emit(const char *s, size_t n)
+{
+    if (!opt.show_tabs) {
+        fwrite(s, 1, n, stdout);
+        return;
+    }
+    size_t start = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '\t') {
+            fwrite(s + start, 1, i - start, stdout);
+            fputs("^I", stdout);
+            start = i + 1;
+        }
+    }
+    fwrite(s + start, 1, n - start, stdout);
+}
+
+/*
+ * Prints a single token in the given 256-color ANSI color (when colored is
+ * non-zero). Empty tokens print nothing.
  */
 static void print_token(int colored, int color, const char *token, size_t len)
 {
@@ -117,11 +253,12 @@ static void print_token(int colored, int color, const char *token, size_t len)
     if (colored) {
         printf("\x1b[38;5;%dm", color);
     }
-    printf("%.*s", (int)len, token);
+    emit(token, len);
     if (colored) {
-        printf("\x1b[0m");
+        fputs("\x1b[0m", stdout);
     }
 }
+
 
 /*
  * Palette: closest 256-color ANSI matches of the VS Code "Dark+" theme
@@ -305,7 +442,7 @@ static void colorize_c(const char *line, size_t len, int colored)
 
         /* Whitespace (indentation). */
         if (c == ' ' || c == '\t') {
-            putchar(c);
+            emit(&c, 1);
             i++;
             continue;
         }
@@ -423,14 +560,14 @@ static void colorize_c(const char *line, size_t len, int colored)
             }
             if (i == start) {
                 i++; /* Any other byte (e.g. UTF-8): print it as is. */
-                fwrite(line + start, 1, 1, stdout);
+                emit(line + start, 1);
                 continue;
             }
             print_token(colored, COL_PUNCT, line + start, i - start);
         }
     }
 
-    fwrite(terminator, 1, terminator_len, stdout);
+    emit(terminator, terminator_len);
 }
 
 /*
@@ -438,9 +575,13 @@ static void colorize_c(const char *line, size_t len, int colored)
  * the end of the path) to a colorize function. "name" is a human-readable
  * label. Additional languages can be added by appending entries to this table.
  *
- * A colorize function receives one line (as read by fgets, including its
- * terminator) and must print it to stdout; "colored" tells it whether ANSI
- * escape codes may be emitted.
+ * A colorize function receives the content of one line, without its
+ * terminator, and must print it through print_token() / emit(); "colored"
+ * tells it whether ANSI escape codes may be emitted. Lines longer than the
+ * read buffer arrive in several chunks.
+ *
+ * A reset function, if not NULL, is called before each file to clear any
+ * state carried from one line to the next (such as an open block comment).
  */
 typedef void (*ColorizeFunc)(const char *line, size_t len, int colored);
 typedef void (*ResetFunc)(void);
@@ -449,7 +590,7 @@ static const struct Language {
     const char *ext;
     const char *name;
     ColorizeFunc colorize;
-    ResetFunc reset;    /* Called before each file; may be NULL. */
+    ResetFunc reset;
 } languages[] = {
     { ".c",   "C",   colorize_c, colorize_c_reset },
     { ".cpp", "C++", colorize_c, colorize_c_reset },
@@ -470,87 +611,243 @@ static const struct Language *find_language(const char *file_path)
 }
 
 /*
- * Prints one file, preceded by a header line with its path.
- * Returns 0 on success, 2 if the file cannot be opened, 3 on a read error.
+ * Output state shared by all files, as in Unix cat: line numbers continue
+ * from one file to the next, and -s squeezes blank lines across files.
+ */
+static unsigned long line_number = 0;
+static int output_at_line_start = 1;   /* the next byte starts a new output line */
+static int prev_blank = 0;      /* the last line printed was empty */
+
+/*
+ * Copies a stream to standard output, applying the line options
+ * (-n, -b, -s, -E) and, when lang is not NULL, syntax highlighting.
+ */
+static void print_stream(FILE *in, const struct Language *lang, int colored)
+{
+    /*
+     * Read line by line with a 1024-byte buffer. Lines longer than 1023
+     * characters are read in several chunks and still printed in full.
+     */
+    char buf[1024];
+    while (fgets(buf, sizeof(buf), in) != NULL) {
+        size_t len = strlen(buf);
+        int has_newline = (len > 0 && buf[len - 1] == '\n');
+
+        /* Split the chunk into content and line terminator ("\n" or "\r\n"). */
+        size_t content = has_newline ? len - 1 : len;
+        if (has_newline && content > 0 && buf[content - 1] == '\r') {
+            content--;
+        }
+
+        if (output_at_line_start) {
+            int blank = (content == 0 && has_newline);
+            if (blank && opt.squeeze_blank && prev_blank) {
+                continue; /* -s: drop repeated empty lines */
+            }
+            prev_blank = blank;
+
+            int numbered = opt.number_nonblank ? !blank : opt.number;
+            if (numbered) {
+                printf("%6lu\t", ++line_number);
+            }
+        }
+
+        if (lang != NULL) {
+            lang->colorize(buf, content, colored);
+        } else {
+            emit(buf, content);
+        }
+
+        if (has_newline) {
+            if (opt.show_ends) {
+                putchar('$');
+            }
+            fwrite(buf + content, 1, len - content, stdout);
+        }
+        output_at_line_start = has_newline;
+    }
+}
+
+/*
+ * Prints one file ("-" is standard input), preceded by a header line with
+ * its path unless -q was given. Files are separated by a blank line.
+ * Returns EXIT_OK, EXIT_OPEN_ERROR or EXIT_READ_ERROR.
  */
 static int print_file(const char *file_path, int colored)
 {
-    FILE *file = fopen(file_path, "r");
+    int is_stdin = (strcmp(file_path, "-") == 0);
+    const char *display_name = is_stdin ? "(standard input)" : file_path;
+
+    FILE *file = is_stdin ? stdin : fopen(file_path, "r");
     if (file == NULL) {
-        fprintf(stderr, "Errore: impossibile aprire il file \"%s\".\n", file_path);
-        return 2;
+        fprintf(stderr, PROGRAM_NAME ": %s: impossibile aprire il file\n", file_path);
+        return EXIT_OPEN_ERROR;
     }
 
-    /* Separate this file from the previous one with a blank line. */
-    static int files_printed = 0;
-    if (files_printed++ > 0) {
-        putchar('\n');
+    if (!opt.no_header) {
+        /* Finish a last line without terminator before the next header. */
+        if (!output_at_line_start) {
+            putchar('\n');
+            output_at_line_start = 1;
+        }
+        static int headers_printed = 0;
+        if (headers_printed++ > 0) {
+            putchar('\n');
+        }
+        printf("--- Contenuto di \"%s\" ---\n", display_name);
     }
-    printf("--- Contenuto di \"%s\" ---\n", file_path);
 
-    const struct Language *lang = colored ? find_language(file_path) : NULL;
+    const struct Language *lang = (colored && !is_stdin) ? find_language(file_path) : NULL;
     if (lang != NULL && lang->reset != NULL) {
         lang->reset();
     }
 
-    /*
-     * Read the file line by line with a 1024-byte buffer. Lines longer than
-     * 1023 characters are read in several chunks and still printed in full.
-     * Colors are applied only to recognized languages and only when ANSI
-     * output is enabled; everything else is printed as-is.
-     */
-    char line[1024];
-    while (fgets(line, sizeof(line), file) != NULL) {
-        size_t len = strlen(line);
-        if (lang != NULL) {
-            lang->colorize(line, len, colored);
-        } else {
-            fputs(line, stdout);
-        }
-    }
+    print_stream(file, lang, colored);
 
-    int result = 0;
+    int result = EXIT_OK;
     if (ferror(file)) {
-        fprintf(stderr, "Errore: lettura del file \"%s\" interrotta.\n", file_path);
-        result = 3;
+        fprintf(stderr, PROGRAM_NAME ": %s: errore di lettura\n", display_name);
+        result = EXIT_READ_ERROR;
     }
-    fclose(file);
+    if (!is_stdin) {
+        fclose(file);
+    }
     return result;
 }
 
 /*
- * Entry point of the program.
+ * Parses the value of --color=WHEN. Returns 0 on success, -1 if invalid.
+ */
+static int parse_color_mode(const char *value, enum ColorMode *mode)
+{
+    if (strcmp(value, "auto") == 0) {
+        *mode = COLOR_AUTO;
+    } else if (strcmp(value, "always") == 0) {
+        *mode = COLOR_ALWAYS;
+    } else if (strcmp(value, "never") == 0) {
+        *mode = COLOR_NEVER;
+    } else {
+        return -1;
+    }
+    return 0;
+}
+
+/*
+ * Entry point.
  *
- * Argument handling:
- *   - No arguments, or "--help" among them: prints the help message, returns 0.
- *   - One or more file paths: prints each file in order, separated by a blank
- *     line. A file that cannot be read is reported on stderr and skipped.
+ * Arguments are parsed Unix-style: options and file names may be mixed,
+ * short options may be combined ("-nE"), "--" ends the options and "-" is
+ * standard input. With no file names, or with -h/--help, the help text is
+ * printed; with -V/--version, the version.
  *
- * Exit code: 0 if every file was printed, otherwise the highest error code
- * met (2 = a file could not be opened, 3 = read error).
+ * Exit code: EXIT_USAGE for a bad option, otherwise EXIT_OK if every file
+ * was printed or the highest error code met while printing them.
  */
 int main(int argc, char *argv[])
 {
-    if (argc == 1) {
-        print_help();
-        return 0;
+    const char **files = malloc(sizeof(*files) * (size_t)argc);
+    if (files == NULL) {
+        fprintf(stderr, PROGRAM_NAME ": memoria esaurita\n");
+        return EXIT_USAGE;
     }
+    int file_count = 0;
+    int show_help = 0;
+    int show_version = 0;
+    int end_of_options = 0;
+
     for (int a = 1; a < argc; a++) {
-        if (strcmp(argv[a], "--help") == 0) {
-            print_help();
-            return 0;
+        const char *arg = argv[a];
+
+        /* File name: a plain argument, "-", or anything after "--". */
+        if (end_of_options || arg[0] != '-' || arg[1] == '\0') {
+            files[file_count++] = arg;
+            continue;
+        }
+
+        /* Long option. */
+        if (arg[1] == '-') {
+            const char *name = arg + 2;
+            if (*name == '\0') {
+                end_of_options = 1;
+            } else if (strcmp(name, "help") == 0) {
+                show_help = 1;
+            } else if (strcmp(name, "version") == 0) {
+                show_version = 1;
+            } else if (strcmp(name, "number") == 0) {
+                opt.number = 1;
+            } else if (strcmp(name, "number-nonblank") == 0) {
+                opt.number_nonblank = 1;
+            } else if (strcmp(name, "squeeze-blank") == 0) {
+                opt.squeeze_blank = 1;
+            } else if (strcmp(name, "show-ends") == 0) {
+                opt.show_ends = 1;
+            } else if (strcmp(name, "show-tabs") == 0) {
+                opt.show_tabs = 1;
+            } else if (strcmp(name, "show-all") == 0) {
+                opt.show_ends = opt.show_tabs = 1;
+            } else if (strcmp(name, "no-header") == 0) {
+                opt.no_header = 1;
+            } else if (strcmp(name, "color") == 0) {
+                opt.color = COLOR_ALWAYS;
+            } else if (strncmp(name, "color=", 6) == 0) {
+                if (parse_color_mode(name + 6, &opt.color) != 0) {
+                    usage_error("argomento non valido per --color:", name + 6,
+                                "Valori ammessi: 'auto', 'always', 'never'.");
+                    free(files);
+                    return EXIT_USAGE;
+                }
+            } else {
+                usage_error("opzione non riconosciuta", arg, NULL);
+                free(files);
+                return EXIT_USAGE;
+            }
+            continue;
+        }
+
+        /* One or more short options: "-n", "-nE", ... */
+        for (const char *p = arg + 1; *p != '\0'; p++) {
+            switch (*p) {
+            case 'A': opt.show_ends = opt.show_tabs = 1; break;
+            case 'b': opt.number_nonblank = 1;           break;
+            case 'E': opt.show_ends = 1;                 break;
+            case 'n': opt.number = 1;                    break;
+            case 'q': opt.no_header = 1;                 break;
+            case 's': opt.squeeze_blank = 1;             break;
+            case 'T': opt.show_tabs = 1;                 break;
+            case 'h': show_help = 1;                     break;
+            case 'V': show_version = 1;                  break;
+            default: {
+                char bad[2] = { *p, '\0' };
+                usage_error("opzione non valida --", bad, NULL);
+                free(files);
+                return EXIT_USAGE;
+            }
+            }
         }
     }
 
-    /* Detect once, at startup, whether colors can be used. */
-    int colored = shell_supports_ansi();
+    if (show_help || (file_count == 0 && !show_version)) {
+        print_help();
+        free(files);
+        return EXIT_OK;
+    }
+    if (show_version) {
+        print_version();
+        free(files);
+        return EXIT_OK;
+    }
 
-    int exit_code = 0;
-    for (int a = 1; a < argc; a++) {
-        int result = print_file(argv[a], colored);
+    /* Decide once, at startup, whether colors can be used. */
+    int colored = colors_enabled(opt.color);
+
+    int exit_code = EXIT_OK;
+    for (int f = 0; f < file_count; f++) {
+        int result = print_file(files[f], colored);
         if (result > exit_code) {
             exit_code = result;
         }
     }
+
+    free(files);
     return exit_code;
 }

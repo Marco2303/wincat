@@ -1,15 +1,18 @@
 # wincat
 
-**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It prints each file to the screen, one after the other, and highlights the syntax of C and C++ sources in the colors of the Visual Studio Code *Dark+* theme.
+**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C and C++ sources in the colors of the Visual Studio Code *Dark+* theme.
 
-It is a single, self-contained `wincat.exe`: no installation, no DLLs, no configuration or palette files.
+The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
+
+Current version: **1.0.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ## Features
 
-- Prints one or more text files to standard output, each preceded by a header line with its path.
+- Prints one or more text files to standard output, each preceded by a header line with its path; `-` reads standard input.
+- Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
 - Syntax highlighting for `.c` and `.cpp` files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
-- Clean output when redirected: `wincat file.c > out.txt` writes plain text, with no escape codes.
+- Clean output when redirected: `cat file.c > out.txt` writes plain text, with no escape codes.
 - A file that cannot be read is reported and skipped; the other files are still printed.
 - Easy to extend to other languages through a table in the source.
 
@@ -20,35 +23,59 @@ It is a single, self-contained `wincat.exe`: no installation, no DLLs, no config
 ```
 .
 ├── bin/
-│   └── wincat.exe   ready-to-use Windows executable
+│   └── cat.exe      ready-to-use Windows executable
 ├── src/
 │   └── wincat.c     source code
-├── build.cmd        build script (src\wincat.c -> bin\wincat.exe)
+├── Makefile         build with make (MSYS2 / POSIX make)
+├── build.cmd        build from cmd without make
+├── CHANGELOG.md     version history
 ├── LICENSE          MIT license
 └── README.md
 ```
 
 ## Installation
 
-The program is distributed already compiled: download [`bin/wincat.exe`](bin/wincat.exe) and put it in any folder, preferably one listed in your `PATH` so that it can be run from anywhere. No installation is needed.
+The program is distributed already compiled: download [`bin/cat.exe`](bin/cat.exe) and put it in any folder, preferably one listed in your `PATH` so that it can be run from anywhere. No installation is needed.
 
 It runs on Windows 10 and later: it depends only on `KERNEL32.dll` and the Universal C Runtime, which are part of Windows.
+
+> **PowerShell note:** in PowerShell `cat` is a built-in alias of `Get-Content`, which takes precedence over `cat.exe`. Run the program as `cat.exe` (with the extension) or with its path, e.g. `.\cat.exe file.c`. In cmd, `cat` works as is.
 
 ## Usage
 
 ```
-wincat <file> [file ...]
+cat [OPTION]... FILE...
 ```
+
+| Option | Description |
+|--------|-------------|
+| `-A`, `--show-all` | equivalent to `-ET` |
+| `-b`, `--number-nonblank` | number non-empty output lines; overrides `-n` |
+| `-E`, `--show-ends` | display `$` at the end of each line |
+| `-n`, `--number` | number all output lines |
+| `-q`, `--no-header` | do not print the header line before each file |
+| `-s`, `--squeeze-blank` | collapse repeated empty lines into one |
+| `-T`, `--show-tabs` | display TAB characters as `^I` |
+| `--color[=WHEN]` | syntax colors: `auto` (default), `always` or `never`; without `WHEN`, `always` |
+| `-h`, `--help` | display the help and exit |
+| `-V`, `--version` | display version information and exit |
+
+As in the Unix utilities, short options can be combined (`-nE` is `-n -E`), `--` ends the options (every following argument is a file name) and `-` stands for standard input. Line numbers continue from one file to the next.
+
+Launched **without arguments**, or with `-h` / `--help`, the program prints the full help text and exits with code 0.
 
 Examples:
 
 ```
-wincat notes.txt
-wincat main.c utils.c utils.h
-wincat C:\path\to\program.cpp
+cat main.c                         show main.c with syntax highlighting
+cat -n main.c utils.c utils.h      show three files with line numbers
+cat -qs notes.txt                  no header, no repeated blank lines
+cat -A script.c                    show tabs as ^I and line ends as $
+cat --color=never x.c > out.txt    save x.c without color codes
+type log.txt | cat -n -            number the lines of standard input
 ```
 
-When several files are given, they are printed in order, separated by a blank line:
+With several files, each one is preceded by its header and separated from the previous one by a blank line:
 
 ```
 --- Contenuto di "main.c" ---
@@ -58,50 +85,54 @@ When several files are given, they are printed in order, separated by a blank li
 ...
 ```
 
-> If `wincat.exe` is not in your `PATH`, run it with its path, for example `.\wincat.exe file.c` in PowerShell or `wincat.exe file.c` in cmd from the folder that contains it.
-
-Launched without arguments, or with `--help`, it prints the help text and exits with code 0:
-
-```
-Uso: wincat <file> [file ...]
-
-  Legge uno o piu' file di testo e ne stampa il contenuto a schermo,
-  con la sintassi colorata per i sorgenti C/C++ (.c, .cpp).
-
-Esempi:
-  wincat documento.txt
-  wincat main.c utils.c utils.h
-  wincat C:\percorso\file.txt
-
-Opzioni:
-  --help   Mostra questo messaggio
-```
-
 ### Exit codes
 
 | Code | Meaning |
 |------|---------|
-| 0    | Every file was printed (or help printed) |
+| 0    | Every file was printed (or help/version printed) |
+| 1    | Invalid option or argument |
 | 2    | At least one file could not be opened |
 | 3    | A read error occurred while reading at least one file |
 
-When several errors occur, the highest code is returned.
+When several errors occur while printing files, the highest code is returned.
 
 ## Building from source
 
-Requires GCC for Windows, for example from [MSYS2](https://www.msys2.org/) (UCRT64 environment) or MinGW-w64, available in `PATH`. From the project root:
+The version and the build flags are the same with either method. GCC for Windows is required, for example from [MSYS2](https://www.msys2.org/) (UCRT64 environment).
+
+With **make** (MSYS2 UCRT64 shell, or any shell with MSYS2's `make` and `gcc` in `PATH`):
+
+```
+make            # build bin/cat.exe
+make clean      # remove it
+make rebuild    # clean, then build
+make version    # print the version
+```
+
+Without make, from **cmd** (with `gcc` in `PATH`):
 
 ```
 build.cmd
 ```
 
-or, equivalently:
-
-```
-gcc -Wall -Wextra -O2 -s -static src/wincat.c -o bin/wincat.exe
-```
-
 The source has a POSIX fallback (colors when the output is a terminal), but it is developed and tested on Windows only.
+
+## Versioning
+
+wincat follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`):
+
+- **MAJOR** for changes that break compatibility (options or output format),
+- **MINOR** for new features,
+- **PATCH** for bug fixes.
+
+The version is defined in one place, the `WINCAT_VERSION` macro in `src/wincat.c`; it is shown by `cat --version` and read by `make version`. Every release is listed in [CHANGELOG.md](CHANGELOG.md) and tagged in git as `vMAJOR.MINOR.PATCH` (e.g. `v1.0.0`).
+
+To publish a new release:
+
+1. update `WINCAT_VERSION` in `src/wincat.c`;
+2. add a section to `CHANGELOG.md`;
+3. run `make rebuild` and commit the source together with the new `bin/cat.exe`;
+4. tag the commit: `git tag -a v1.1.0 -m "wincat 1.1.0"`.
 
 ## Syntax highlighting
 
@@ -109,10 +140,12 @@ The source has a POSIX fallback (colors when the output is a terminal), but it i
 
 The decision is made once, at startup:
 
-1. If the `NO_COLOR` environment variable is set → no colors.
-2. If `COMMTYPE` is `PowerShell`, `PowerShellCore` or `CMD` → colors are forced on (useful for testing, even when redirecting).
-3. If standard output is redirected to a file or a pipe → no colors.
-4. If standard output is a Windows console → the program turns on `ENABLE_VIRTUAL_TERMINAL_PROCESSING` with `SetConsoleMode`, so both PowerShell and cmd (Windows 10 and later) interpret the ANSI codes. If the console refuses, the text is printed plain.
+- `--color=never` → no colors; `--color=always` → colors even when redirecting.
+- `--color=auto` (default):
+  1. if the `NO_COLOR` environment variable is set → no colors;
+  2. if `COMMTYPE` is `PowerShell`, `PowerShellCore` or `CMD` → colors (useful for testing);
+  3. if standard output is redirected to a file or a pipe → no colors;
+  4. if standard output is a Windows console → the program turns on `ENABLE_VIRTUAL_TERMINAL_PROCESSING` with `SetConsoleMode`, so both PowerShell and cmd (Windows 10 and later) interpret the ANSI codes; if the console refuses, the text is printed plain.
 
 ### Palette
 
@@ -142,7 +175,7 @@ Append an entry to the `languages[]` table in `src/wincat.c`:
 { ".ext", "Language name", colorize_fn, reset_fn },
 ```
 
-- `colorize_fn` has the signature `void colorize_fn(const char *line, size_t len, int colored);`. It receives one line (including its terminator) and must print it to standard output, emitting ANSI codes only when `colored` is non-zero.
+- `colorize_fn` has the signature `void colorize_fn(const char *line, size_t len, int colored);`. It receives the content of one line, without its terminator, and must print it with `print_token()` (colored text) or `emit()` (plain text), so that options such as `-T` keep working.
 - `reset_fn` has the signature `void reset_fn(void);` and is called before each file, to clear any state carried between lines (such as an open block comment). Use `NULL` if the colorizer keeps no state.
 
 For C-like languages you can reuse `colorize_c` and `colorize_c_reset`.
