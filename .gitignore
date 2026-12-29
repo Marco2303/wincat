@@ -4,7 +4,7 @@
 
 # Executables: only the distributed build in bin/ is tracked
 *.exe
-!bin/cat.exe
+!bin/wincat.exe
 
 # Local test files
 out*.txt

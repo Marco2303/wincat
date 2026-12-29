@@ -1,15 +1,16 @@
-# cat
+# wincat
 
-A small Windows command-line utility, written in C, that prints a text file to the screen — with **syntax highlighting** for C and C++ sources, in the colors of the Visual Studio Code *Dark+* theme.
+**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It prints each file to the screen, one after the other, and highlights the syntax of C and C++ sources in the colors of the Visual Studio Code *Dark+* theme.
 
-It is a single, self-contained `cat.exe`: no DLLs, no configuration or palette files.
+It is a single, self-contained `wincat.exe`: no installation, no DLLs, no configuration or palette files.
 
 ## Features
 
-- Prints any text file to standard output, preceded by a header line.
+- Prints one or more text files to standard output, each preceded by a header line with its path.
 - Syntax highlighting for `.c` and `.cpp` files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
-- Clean output when redirected: `cat.exe file.c > out.txt` writes plain text, with no escape codes.
+- Clean output when redirected: `wincat file.c > out.txt` writes plain text, with no escape codes.
+- A file that cannot be read is reported and skipped; the other files are still printed.
 - Easy to extend to other languages through a table in the source.
 
 > The program's messages and help text are in Italian; the source code and this documentation are in English.
@@ -19,19 +20,72 @@ It is a single, self-contained `cat.exe`: no DLLs, no configuration or palette f
 ```
 .
 ├── bin/
-│   └── cat.exe     ready-to-use Windows executable
+│   └── wincat.exe   ready-to-use Windows executable
 ├── src/
-│   └── cat.c       source code
-├── build.cmd       build script (src\cat.c -> bin\cat.exe)
-├── LICENSE         MIT license
+│   └── wincat.c     source code
+├── build.cmd        build script (src\wincat.c -> bin\wincat.exe)
+├── LICENSE          MIT license
 └── README.md
 ```
 
 ## Installation
 
-The program is distributed already compiled: download [`bin/cat.exe`](bin/cat.exe) and put it in any folder (optionally one listed in your `PATH`). No installation is needed.
+The program is distributed already compiled: download [`bin/wincat.exe`](bin/wincat.exe) and put it in any folder, preferably one listed in your `PATH` so that it can be run from anywhere. No installation is needed.
 
 It runs on Windows 10 and later: it depends only on `KERNEL32.dll` and the Universal C Runtime, which are part of Windows.
+
+## Usage
+
+```
+wincat <file> [file ...]
+```
+
+Examples:
+
+```
+wincat notes.txt
+wincat main.c utils.c utils.h
+wincat C:\path\to\program.cpp
+```
+
+When several files are given, they are printed in order, separated by a blank line:
+
+```
+--- Contenuto di "main.c" ---
+...
+
+--- Contenuto di "utils.c" ---
+...
+```
+
+> If `wincat.exe` is not in your `PATH`, run it with its path, for example `.\wincat.exe file.c` in PowerShell or `wincat.exe file.c` in cmd from the folder that contains it.
+
+Launched without arguments, or with `--help`, it prints the help text and exits with code 0:
+
+```
+Uso: wincat <file> [file ...]
+
+  Legge uno o piu' file di testo e ne stampa il contenuto a schermo,
+  con la sintassi colorata per i sorgenti C/C++ (.c, .cpp).
+
+Esempi:
+  wincat documento.txt
+  wincat main.c utils.c utils.h
+  wincat C:\percorso\file.txt
+
+Opzioni:
+  --help   Mostra questo messaggio
+```
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0    | Every file was printed (or help printed) |
+| 2    | At least one file could not be opened |
+| 3    | A read error occurred while reading at least one file |
+
+When several errors occur, the highest code is returned.
 
 ## Building from source
 
@@ -44,52 +98,10 @@ build.cmd
 or, equivalently:
 
 ```
-gcc -Wall -Wextra -O2 -s -static src/cat.c -o bin/cat.exe
+gcc -Wall -Wextra -O2 -s -static src/wincat.c -o bin/wincat.exe
 ```
 
 The source has a POSIX fallback (colors when the output is a terminal), but it is developed and tested on Windows only.
-
-## Usage
-
-```
-cat.exe <file>
-```
-
-Examples:
-
-```
-cat.exe document.txt
-cat.exe C:\path\to\program.c
-```
-
-> **PowerShell note:** in PowerShell `cat` is a built-in alias of `Get-Content`, so type `.\cat.exe` (or the full path) to run this program instead of the alias.
-
-Launched without arguments, or with `--help`, it prints the help text and exits with code 0:
-
-```
-Uso: cat.exe <nome_file>
-
-  cat.exe <nome_file>
-    Legge il file di testo indicato e ne stampa il contenuto a schermo.
-
-Esempi:
-  cat.exe documento.txt
-  cat.exe C:\percorso\file.txt
-
-Opzioni:
-  --help   Mostra questo messaggio
-```
-
-With more than one argument it prints `Errore: troppi argomenti.` followed by the help text and exits with code 1.
-
-### Exit codes
-
-| Code | Meaning |
-|------|---------|
-| 0    | Success (or help printed) |
-| 1    | Wrong number of arguments |
-| 2    | The file could not be opened |
-| 3    | Read error while reading the file |
 
 ## Syntax highlighting
 
@@ -120,23 +132,20 @@ Colors are emitted as 256-color ANSI escapes (`ESC[38;5;<code>m`), each one the 
 | Comments | 65 | `#6A9955` | `// ...`, `/* ... */` (also multi-line) |
 | Operators, punctuation | 252 | `#D4D4D4` | `(`, `==`, `;` |
 
-The codes are defined in a single `enum` at the top of the colorizer in `src/cat.c`, so the palette can be changed in one place.
+The codes are defined in a single `enum` at the top of the colorizer in `src/wincat.c`, so the palette can be changed in one place.
 
 ### Adding a new language
 
-Append an entry to the `languages[]` table in `src/cat.c`:
+Append an entry to the `languages[]` table in `src/wincat.c`:
 
 ```c
-{ ".ext", "Language name", colorize_fn },
+{ ".ext", "Language name", colorize_fn, reset_fn },
 ```
 
-`colorize_fn` has the signature
+- `colorize_fn` has the signature `void colorize_fn(const char *line, size_t len, int colored);`. It receives one line (including its terminator) and must print it to standard output, emitting ANSI codes only when `colored` is non-zero.
+- `reset_fn` has the signature `void reset_fn(void);` and is called before each file, to clear any state carried between lines (such as an open block comment). Use `NULL` if the colorizer keeps no state.
 
-```c
-void colorize_fn(const char *line, size_t len, int colored);
-```
-
-It receives one line (including its terminator) and must print it to standard output, emitting ANSI codes only when `colored` is non-zero. For C-like languages you can reuse `colorize_c`.
+For C-like languages you can reuse `colorize_c` and `colorize_c_reset`.
 
 Files whose extension is not in the table are printed exactly as they are, without any color codes.
 

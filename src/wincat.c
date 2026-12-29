@@ -1,6 +1,6 @@
 /*
- * cat.c - a small Windows command-line utility that prints a text file to the
- *         screen, with syntax highlighting for C/C++ sources.
+ * wincat.c - a small Windows command-line tool for reviewing one or more text
+ *           files on screen, with syntax highlighting for C/C++ sources.
  *
  * Author:  Marco Tosti
  * AI used: Neutrino-2 (model neutrino-2, provider neutrino), in the OpenCode harness
@@ -8,9 +8,9 @@
  *
  * License: MIT (see the LICENSE file)
  *
- * Build:   gcc -O2 -s -static src/cat.c -o bin/cat.exe   (MSYS2 UCRT64 / MinGW-w64)
+ * Build:   gcc -O2 -s -static src/wincat.c -o bin/wincat.exe   (MSYS2 UCRT64 / MinGW-w64)
  *          or run build.cmd from the project root
- * Usage:   cat.exe <file>
+ * Usage:   wincat <file> [file ...]
  *
  * Code comments and documentation are in English; the program's user-facing
  * messages and help text are in Italian.
@@ -48,17 +48,16 @@
 
 /*
  * Prints the help message to standard output.
- * The program name is passed as an argument so the help text shows the actual
- * executable name used to launch the program.
  */
-static void print_help(const char *prog_name)
+static void print_help(void)
 {
-    printf("Uso: %s <nome_file>\n\n", prog_name);
-    printf("  %s <nome_file>\n", prog_name);
-    printf("    Legge il file di testo indicato e ne stampa il contenuto a schermo.\n\n");
+    printf("Uso: wincat <file> [file ...]\n\n");
+    printf("  Legge uno o piu' file di testo e ne stampa il contenuto a schermo,\n");
+    printf("  con la sintassi colorata per i sorgenti C/C++ (.c, .cpp).\n\n");
     printf("Esempi:\n");
-    printf("  %s documento.txt\n", prog_name);
-    printf("  %s C:\\percorso\\file.txt\n", prog_name);
+    printf("  wincat documento.txt\n");
+    printf("  wincat main.c utils.c utils.h\n");
+    printf("  wincat C:\\percorso\\file.txt\n");
     printf("\nOpzioni:\n");
     printf("  --help   Mostra questo messaggio\n");
 }
@@ -271,10 +270,17 @@ static int print_block_comment(const char *line, size_t len, size_t *i,
  * strings and char literals end at the end of the line. Whitespace
  * (indentation) and the line terminator are printed without escape codes.
  */
+/* Set while a C block comment is still open at the end of a line. */
+static int in_block_comment = 0;
+
+/* Resets the C colorizer state before a new file is printed. */
+static void colorize_c_reset(void)
+{
+    in_block_comment = 0;
+}
+
 static void colorize_c(const char *line, size_t len, int colored)
 {
-    /* Set while a block comment is still open at the end of a line. */
-    static int in_block_comment = 0;
 
     /* Strip the line terminator: it is printed plain at the end. */
     size_t eol = len;
@@ -437,97 +443,114 @@ static void colorize_c(const char *line, size_t len, int colored)
  * escape codes may be emitted.
  */
 typedef void (*ColorizeFunc)(const char *line, size_t len, int colored);
+typedef void (*ResetFunc)(void);
 
 static const struct Language {
     const char *ext;
     const char *name;
     ColorizeFunc colorize;
+    ResetFunc reset;    /* Called before each file; may be NULL. */
 } languages[] = {
-    { ".c",   "C",   colorize_c },
-    { ".cpp", "C++", colorize_c },
+    { ".c",   "C",   colorize_c, colorize_c_reset },
+    { ".cpp", "C++", colorize_c, colorize_c_reset },
 };
+
+/* Returns the language matching the file extension, or NULL. */
+static const struct Language *find_language(const char *file_path)
+{
+    size_t path_len = strlen(file_path);
+    for (size_t k = 0; k < sizeof(languages) / sizeof(languages[0]); k++) {
+        size_t ext_len = strlen(languages[k].ext);
+        if (ext_len <= path_len &&
+            _stricmp(file_path + path_len - ext_len, languages[k].ext) == 0) {
+            return &languages[k];
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Prints one file, preceded by a header line with its path.
+ * Returns 0 on success, 2 if the file cannot be opened, 3 on a read error.
+ */
+static int print_file(const char *file_path, int colored)
+{
+    FILE *file = fopen(file_path, "r");
+    if (file == NULL) {
+        fprintf(stderr, "Errore: impossibile aprire il file \"%s\".\n", file_path);
+        return 2;
+    }
+
+    /* Separate this file from the previous one with a blank line. */
+    static int files_printed = 0;
+    if (files_printed++ > 0) {
+        putchar('\n');
+    }
+    printf("--- Contenuto di \"%s\" ---\n", file_path);
+
+    const struct Language *lang = colored ? find_language(file_path) : NULL;
+    if (lang != NULL && lang->reset != NULL) {
+        lang->reset();
+    }
+
+    /*
+     * Read the file line by line with a 1024-byte buffer. Lines longer than
+     * 1023 characters are read in several chunks and still printed in full.
+     * Colors are applied only to recognized languages and only when ANSI
+     * output is enabled; everything else is printed as-is.
+     */
+    char line[1024];
+    while (fgets(line, sizeof(line), file) != NULL) {
+        size_t len = strlen(line);
+        if (lang != NULL) {
+            lang->colorize(line, len, colored);
+        } else {
+            fputs(line, stdout);
+        }
+    }
+
+    int result = 0;
+    if (ferror(file)) {
+        fprintf(stderr, "Errore: lettura del file \"%s\" interrotta.\n", file_path);
+        result = 3;
+    }
+    fclose(file);
+    return result;
+}
 
 /*
  * Entry point of the program.
  *
  * Argument handling:
- *   - No arguments (or only "--help"): prints the help message and returns 0.
- *   - More than one argument: prints an error message followed by the help
- *     text and returns 1.
- *   - Exactly one argument: reads the file at that path and prints its contents.
+ *   - No arguments, or "--help" among them: prints the help message, returns 0.
+ *   - One or more file paths: prints each file in order, separated by a blank
+ *     line. A file that cannot be read is reported on stderr and skipped.
+ *
+ * Exit code: 0 if every file was printed, otherwise the highest error code
+ * met (2 = a file could not be opened, 3 = read error).
  */
 int main(int argc, char *argv[])
 {
-    /* Launched without arguments or with "--help": print help and exit cleanly. */
-    if (argc == 1 || (argc == 2 && strcmp(argv[1], "--help") == 0)) {
-        print_help(argv[0]);
+    if (argc == 1) {
+        print_help();
         return 0;
     }
-
-    /* More than one argument: error message plus help, exit with code 1. */
-    if (argc != 2) {
-        fprintf(stderr, "Errore: troppi argomenti.\n\n");
-        print_help(argv[0]);
-        return 1;
+    for (int a = 1; a < argc; a++) {
+        if (strcmp(argv[a], "--help") == 0) {
+            print_help();
+            return 0;
+        }
     }
 
-    /* The single argument is the path of the text file to read. */
-    const char *file_path = argv[1];
-
-    /* Open the file in read-only mode. */
-    FILE *file = fopen(file_path, "r");
-    if (file == NULL) {
-        /* File could not be opened: print error to stderr and exit with code 2. */
-        fprintf(stderr, "Errore: impossibile aprire il file \"%s\".\n", file_path);
-        return 2;
-    }
-
-    /* Print a header line identifying the file whose contents are being shown. */
-    printf("--- Contenuto di \"%s\" ---\n", file_path);
-
-    /* Detect the shell and decide whether to enable coloring. */
+    /* Detect once, at startup, whether colors can be used. */
     int colored = shell_supports_ansi();
 
-    /* Find the language of the file by its extension. */
-    size_t path_len = strlen(file_path);
-    const struct Language *lang = NULL;
-    for (size_t k = 0; k < sizeof(languages) / sizeof(languages[0]); k++) {
-        size_t ext_len = strlen(languages[k].ext);
-        if (ext_len <= path_len &&
-            _stricmp(file_path + path_len - ext_len, languages[k].ext) == 0) {
-            lang = &languages[k];
-            break;
+    int exit_code = 0;
+    for (int a = 1; a < argc; a++) {
+        int result = print_file(argv[a], colored);
+        if (result > exit_code) {
+            exit_code = result;
         }
     }
-
-    /*
-     * Read the file line by line with a 1024-byte buffer and print each line
-     * to standard output. Lines longer than 1023 characters are read in
-     * several chunks and still printed in full. Colors are applied only to
-     * recognized languages and only when ANSI output is enabled.
-     */
-    char line[1024];
-    while (fgets(line, sizeof(line), file) != NULL) {
-        size_t len = strlen(line);
-
-        if (lang != NULL && colored) {
-            /* The file is a recognized language: colorize the line. */
-            lang->colorize(line, len, colored);
-        } else {
-            /* Unrecognized file: print as-is. */
-            fputs(line, stdout);
-        }
-    }
-
-    /* If a read error occurred, report it to stderr and exit with code 3. */
-    if (ferror(file)) {
-        fprintf(stderr, "Errore: lettura del file interrotta.\n");
-        fclose(file);
-        return 3;
-    }
-
-    /* Close the file and exit successfully. */
-    fclose(file);
-
-    return 0;
+    return exit_code;
 }
