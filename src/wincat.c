@@ -1,6 +1,7 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
- *          in the console, with syntax highlighting for C/C++ sources.
+ *          in the console, with syntax highlighting for C, C++ and Python
+ *          sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -56,7 +57,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.3.0"
+#define WINCAT_VERSION  "1.4.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -90,7 +91,8 @@ static void print_help(void)
     printf(
 "Usage: " PROGRAM_NAME " [OPTION]... FILE...\n"
 "Print the contents of one or more FILEs to standard output, one after the\n"
-"other, with syntax highlighting for C/C++ sources (.c, .cpp).\n"
+"other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp)\n"
+"and Python (.py, .pyw, .pyi) sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -694,6 +696,347 @@ static void colorize_c(const char *line, size_t len, int colored)
     emit(terminator, terminator_len);
 }
 
+/* ------------------------------------------------------------------------
+ * Python (.py, .pyw, .pyi)
+ *
+ * Same palette as C, mapped the way VS Code Dark+ colors Python:
+ *   - control flow and imports (if, for, return, import, from...) purple;
+ *   - other keywords and the constants True / False / None, self, cls blue;
+ *   - built-in types and exceptions (int, str, list, ValueError...) and the
+ *     name after "class" teal;
+ *   - the name after "def", calls and decorators (@name) yellow;
+ *   - strings in all their forms: '...', "...", '''...''' and """...""" over
+ *     several lines, with the prefixes r, b, u, f and their combinations;
+ *     escape sequences (not in raw strings), and in f-strings the {...}
+ *     replacement fields, get their own colors;
+ *   - comments (#...) green, numbers (1_000, 0xFF, 1e-3, 2j) light green.
+ * Only an open triple-quoted string is carried over to the next line.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow and imports (purple in Dark+). */
+static const char *const py_control[] = {
+    "if", "elif", "else", "for", "while", "break", "continue", "return",
+    "try", "except", "finally", "raise", "with", "yield", "import", "from",
+    "as", "pass", "assert", "await"
+};
+
+/* Other keywords and language constants (blue in Dark+). */
+static const char *const py_keywords[] = {
+    "def", "class", "lambda", "global", "nonlocal", "del", "and", "or",
+    "not", "in", "is", "async", "True", "False", "None", "self", "cls"
+};
+
+/* Built-in types and exceptions (teal in Dark+). */
+static const char *const py_types[] = {
+    "int", "float", "complex", "str", "bytes", "bytearray", "bool", "list",
+    "tuple", "dict", "set", "frozenset", "object", "type", "range",
+    "memoryview", "slice", "property", "staticmethod", "classmethod",
+    "super", "Exception", "BaseException", "ArithmeticError",
+    "AssertionError", "AttributeError", "EOFError", "ImportError",
+    "ModuleNotFoundError", "IndexError", "KeyError", "KeyboardInterrupt",
+    "LookupError", "MemoryError", "NameError", "NotImplementedError",
+    "OSError", "IOError", "FileNotFoundError", "PermissionError",
+    "OverflowError", "RecursionError", "RuntimeError", "StopIteration",
+    "SyntaxError", "SystemExit", "TypeError", "UnicodeError",
+    "UnicodeDecodeError", "UnicodeEncodeError", "ValueError",
+    "ZeroDivisionError", "TimeoutError", "Warning", "DeprecationWarning"
+};
+
+/* A string being printed; kept across lines for triple-quoted strings. */
+typedef struct {
+    char quote;   /* ' or ", 0 when no string is open */
+    int triple;   /* opened with ''' or """ */
+    int raw;      /* r prefix: backslashes are not escapes */
+    int format;   /* f prefix: {...} are replacement fields */
+} PyString;
+
+static PyString py_open_string; /* open triple-quoted string, if any */
+static int py_expect;           /* name expected after def / class */
+
+static void colorize_py_reset(void)
+{
+    memset(&py_open_string, 0, sizeof(py_open_string));
+    py_expect = 0;
+}
+
+/*
+ * Prints the body of a string from line[*i] (just after the opening quotes,
+ * or the start of a line inside a triple-quoted string) up to and including
+ * the closing quotes. Returns 1 if the string was closed on this line.
+ */
+static int print_py_string(const char *line, size_t len, size_t *i,
+                           const PyString *str, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    size_t close_len = str->triple ? 3 : 1;
+
+    while (j < len) {
+        char c = line[j];
+
+        /* Closing quote(s). */
+        if (c == str->quote &&
+            (!str->triple || (j + 2 < len && line[j + 1] == c && line[j + 2] == c))) {
+            j += close_len;
+            print_token(colored, COL_STRING, line + start, j - start);
+            *i = j;
+            return 1;
+        }
+
+        /* Escape sequence (not in raw strings). */
+        if (c == '\\' && !str->raw && j + 1 < len) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            size_t esc = j;
+            j += 2;
+            char kind = line[j - 1];
+            if (kind == 'x') {
+                for (int k = 0; k < 2 && j < len && isxdigit((unsigned char)line[j]); k++) {
+                    j++;
+                }
+            } else if (kind == 'u' || kind == 'U') {
+                int digits = kind == 'u' ? 4 : 8;
+                for (int k = 0; k < digits && j < len && isxdigit((unsigned char)line[j]); k++) {
+                    j++;
+                }
+            } else if (kind == 'N' && j < len && line[j] == '{') {
+                while (j < len && line[j] != '}') {
+                    j++;
+                }
+                if (j < len) {
+                    j++;
+                }
+            } else if (kind >= '0' && kind <= '7') {
+                while (j < len && j - esc < 4 && line[j] >= '0' && line[j] <= '7') {
+                    j++;
+                }
+            }
+            print_token(colored, COL_ESCAPE, line + esc, j - esc);
+            start = j;
+            continue;
+        }
+
+        /* f-strings: {{ and }} are escapes, {expression} a field. */
+        if (str->format && (c == '{' || c == '}')) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            if (j + 1 < len && line[j + 1] == c) {
+                print_token(colored, COL_ESCAPE, line + j, 2);
+                j += 2;
+            } else if (c == '{') {
+                size_t field = j + 1;
+                int depth = 1;
+                size_t k = field;
+                while (k < len && depth > 0) {
+                    if (line[k] == '{') {
+                        depth++;
+                    } else if (line[k] == '}') {
+                        depth--;
+                    } else if (line[k] == str->quote) {
+                        break; /* unterminated field: the string ends here */
+                    }
+                    if (depth > 0) {
+                        k++;
+                    }
+                }
+                print_token(colored, COL_KEYWORD, line + j, 1);
+                print_token(colored, COL_VARIABLE, line + field, k - field);
+                j = k;
+                if (j < len && line[j] == '}') {
+                    print_token(colored, COL_KEYWORD, line + j, 1);
+                    j++;
+                }
+            } else {
+                print_token(colored, COL_STRING, line + j, 1); /* stray } */
+                j++;
+            }
+            start = j;
+            continue;
+        }
+        j++;
+    }
+
+    /* End of line: a single-quoted string ends here, a triple one goes on. */
+    print_token(colored, COL_STRING, line + start, len - start);
+    *i = len;
+    return 0;
+}
+
+/* Returns the length of a string prefix (r, b, f, u, rb, br, fr, rf) that
+   starts at line[i] and is followed by a quote, or 0. */
+static size_t py_string_prefix(const char *line, size_t len, size_t i)
+{
+    size_t n = 0;
+    while (n < 2 && i + n < len && strchr("rRbBfFuU", line[i + n]) != NULL) {
+        n++;
+    }
+    if (n == 0 || i + n >= len || (line[i + n] != '\'' && line[i + n] != '"')) {
+        return 0;
+    }
+    if (n == 2) {
+        char a = (char)tolower((unsigned char)line[i]);
+        char b = (char)tolower((unsigned char)line[i + 1]);
+        int valid = (a == 'r' && (b == 'b' || b == 'f')) ||
+                    (b == 'r' && (a == 'b' || a == 'f'));
+        if (!valid) {
+            return 0;
+        }
+    }
+    return n;
+}
+
+static void colorize_py(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+    int at_line_start = 1; /* only whitespace seen so far */
+
+    /* Continue a triple-quoted string opened on a previous line. */
+    if (py_open_string.quote != 0) {
+        if (print_py_string(line, len, &i, &py_open_string, colored)) {
+            py_open_string.quote = 0;
+        }
+        at_line_start = 0;
+    }
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* Comment: to the end of the line. */
+        if (c == '#') {
+            print_token(colored, COL_COMMENT, line + i, len - i);
+            break;
+        }
+
+        /* Decorator: @name or @module.name at the start of a line. */
+        if (c == '@' && at_line_start) {
+            size_t start = i++;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_' || line[i] == '.')) {
+                i++;
+            }
+            print_token(colored, COL_FUNCTION, line + start, i - start);
+            at_line_start = 0;
+            continue;
+        }
+        int first_word = at_line_start;
+        at_line_start = 0;
+
+        /* String, with an optional prefix such as r, b, f or rb. */
+        size_t prefix = (c == '\'' || c == '"') ? 0 : py_string_prefix(line, len, i);
+        if (c == '\'' || c == '"' || prefix > 0) {
+            PyString str;
+            memset(&str, 0, sizeof(str));
+            for (size_t k = 0; k < prefix; k++) {
+                char p = (char)tolower((unsigned char)line[i + k]);
+                str.raw |= (p == 'r');
+                str.format |= (p == 'f');
+            }
+            size_t q = i + prefix;
+            str.quote = line[q];
+            str.triple = (q + 2 < len && line[q + 1] == str.quote && line[q + 2] == str.quote);
+            size_t open_len = str.triple ? 3 : 1;
+            print_token(colored, COL_KEYWORD, line + i, prefix); /* prefix in blue */
+            print_token(colored, COL_STRING, line + q, open_len);
+            i = q + open_len;
+            if (!print_py_string(line, len, &i, &str, colored) && str.triple) {
+                py_open_string = str;
+            }
+            continue;
+        }
+
+        /* Identifier. */
+        if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80) {
+            size_t start = i;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_' ||
+                               (unsigned char)line[i] >= 0x80)) {
+                i++;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+            size_t k = i;
+            while (k < len && (line[k] == ' ' || line[k] == '\t')) {
+                k++;
+            }
+            char next = k < len ? line[k] : '\0';
+
+            int color;
+            if (py_expect == 'd') {
+                color = COL_FUNCTION;  /* def name */
+            } else if (py_expect == 'c') {
+                color = COL_TYPE;      /* class Name */
+            } else if (WORD_IN(py_control, w, n)) {
+                color = COL_CONTROL;
+            } else if (first_word && ((n == 5 && strncmp(w, "match", 5) == 0) ||
+                                      (n == 4 && strncmp(w, "case", 4) == 0)) &&
+                       next != '\0' && next != '(' && next != '=' && next != '.' &&
+                       next != ':' && next != ',' && next != ')') {
+                color = COL_CONTROL;   /* soft keywords match / case */
+            } else if (WORD_IN(py_keywords, w, n)) {
+                color = COL_KEYWORD;
+            } else if (WORD_IN(py_types, w, n)) {
+                color = COL_TYPE;
+            } else if (next == '(') {
+                color = COL_FUNCTION;
+            } else if (is_constant_name(w, n)) {
+                color = COL_CONSTANT;
+            } else {
+                color = COL_VARIABLE;
+            }
+            py_expect = 0;
+            if (n == 3 && strncmp(w, "def", 3) == 0) {
+                py_expect = 'd';
+            } else if (n == 5 && strncmp(w, "class", 5) == 0) {
+                py_expect = 'c';
+            }
+            print_token(colored, color, w, n);
+            continue;
+        }
+        py_expect = 0;
+
+        /* Number: 42, 1_000, 0xFF, 0b101, 0o17, 3.14, .5, 1e-3, 2j. */
+        if (isdigit((unsigned char)c) ||
+            (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1]))) {
+            size_t start = i;
+            int hex = (c == '0' && i + 1 < len && (line[i + 1] == 'x' || line[i + 1] == 'X'));
+            while (i < len) {
+                char d = line[i];
+                if (isalnum((unsigned char)d) || d == '.' || d == '_') {
+                    i++;
+                } else if ((d == '+' || d == '-') && !hex &&
+                           (line[i - 1] == 'e' || line[i - 1] == 'E')) {
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            print_token(colored, COL_NUMBER, line + start, i - start);
+            continue;
+        }
+
+        /* Run of operators and punctuation. */
+        {
+            size_t start = i;
+            while (i < len) {
+                char d = line[i];
+                if (d == ' ' || d == '\t' || d == '"' || d == '\'' || d == '#' ||
+                    d == '_' || isalnum((unsigned char)d) || !ispunct((unsigned char)d)) {
+                    break;
+                }
+                i++;
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            print_token(colored, COL_PUNCT, line + start, i - start);
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -701,8 +1044,8 @@ static void colorize_c(const char *line, size_t len, int colored)
  *
  * A colorize function receives the content of one line, without its
  * terminator, and must print it through print_token() / emit(); "colored"
- * tells it whether ANSI escape codes may be emitted. Lines longer than the
- * read buffer arrive in several chunks.
+ * tells it whether ANSI escape codes may be emitted. Lines always arrive
+ * whole, however long they are (see read_line).
  *
  * A reset function, if not NULL, is called before each file to clear any
  * state carried from one line to the next (such as an open block comment).
@@ -716,8 +1059,15 @@ static const struct Language {
     ColorizeFunc colorize;
     ResetFunc reset;
 } languages[] = {
-    { ".c",   "C",   colorize_c, colorize_c_reset },
-    { ".cpp", "C++", colorize_c, colorize_c_reset },
+    { ".c",   "C",      colorize_c,  colorize_c_reset  },
+    { ".h",   "C",      colorize_c,  colorize_c_reset  },
+    { ".cpp", "C++",    colorize_c,  colorize_c_reset  },
+    { ".cc",  "C++",    colorize_c,  colorize_c_reset  },
+    { ".cxx", "C++",    colorize_c,  colorize_c_reset  },
+    { ".hpp", "C++",    colorize_c,  colorize_c_reset  },
+    { ".py",  "Python", colorize_py, colorize_py_reset },
+    { ".pyw", "Python", colorize_py, colorize_py_reset },
+    { ".pyi", "Python", colorize_py, colorize_py_reset },
 };
 
 /* Returns the language matching the file extension, or NULL. */
@@ -746,16 +1096,42 @@ static int prev_blank = 0;      /* the last line printed was empty */
  * Copies a stream to standard output, applying the line options
  * (-n, -b, -s, -E) and, when lang is not NULL, syntax highlighting.
  */
+/*
+ * Reads one whole line, terminator included, into a buffer that grows as
+ * needed, so the colorizers always see complete lines however long they
+ * are. Returns the number of bytes read (0 at end of file); embedded NUL
+ * bytes are kept.
+ */
+static size_t read_line(FILE *in, char **buf, size_t *cap)
+{
+    size_t len = 0;
+    int c;
+    while ((c = getc(in)) != EOF) {
+        if (len + 1 >= *cap) {
+            size_t new_cap = *cap ? *cap * 2 : 1024;
+            char *grown = realloc(*buf, new_cap);
+            if (grown == NULL) {
+                ungetc(c, in);
+                break; /* out of memory: return the line read so far */
+            }
+            *buf = grown;
+            *cap = new_cap;
+        }
+        (*buf)[len++] = (char)c;
+        if (c == '\n') {
+            break;
+        }
+    }
+    return len;
+}
+
 static void print_stream(FILE *in, const struct Language *lang, int colored)
 {
-    /*
-     * Read line by line with a 1024-byte buffer. Lines longer than 1023
-     * characters are read in several chunks and still printed in full.
-     */
-    char buf[1024];
-    while (fgets(buf, sizeof(buf), in) != NULL) {
-        size_t len = strlen(buf);
-        int has_newline = (len > 0 && buf[len - 1] == '\n');
+    char *buf = NULL;
+    size_t cap = 0;
+    size_t len;
+    while ((len = read_line(in, &buf, &cap)) > 0) {
+        int has_newline = (buf[len - 1] == '\n');
 
         /* Split the chunk into content and line terminator ("\n" or "\r\n"). */
         size_t content = has_newline ? len - 1 : len;
@@ -790,6 +1166,7 @@ static void print_stream(FILE *in, const struct Language *lang, int colored)
         }
         output_at_line_start = has_newline;
     }
+    free(buf);
 }
 
 /*

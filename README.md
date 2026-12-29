@@ -2,11 +2,11 @@
 
 <a href="README.it.md"><img src="docs/flags/it.svg" width="20" height="14" alt="Italian flag"> Italiano</a>
 
-**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C and C++ sources in the colors of the Visual Studio Code *Dark+* theme.
+**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C, C++ and Python sources in the colors of the Visual Studio Code *Dark+* theme.
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
 
-Current version: **1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **1.4.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ![wincat pager in Windows PowerShell: four C files open in tabs, with syntax highlighting](docs/screenshot-pager-tabs.png)
 
@@ -18,7 +18,7 @@ Current version: **1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
 - Wildcards in file names (`cat *.c`, `cat src\*.h`), expanded by the program itself, so they work in both cmd and PowerShell.
 - Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches. With several files, each file opens in its own tab, in a tab bar at the top of the screen.
 - Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
-- Syntax highlighting for `.c` and `.cpp` files (extension matched case-insensitively).
+- Syntax highlighting for C and C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) and Python (`.py`, `.pyw`, `.pyi`) files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
 - Clean output when redirected: `cat file.c > out.txt` writes plain text, with no escape codes.
 - A file that cannot be read is reported and skipped; the other files are still printed.
@@ -240,6 +240,21 @@ Colors are emitted as 256-color ANSI escapes (`ESC[38;5;<code>m`), each one the 
 | Comments | 65 | `#6A9955` | `// ...`, `/* ... */` (also multi-line) |
 | Operators, punctuation | 252 | `#D4D4D4` | `(`, `==`, `;` |
 
+Python uses the same palette, mapped the way VS Code *Dark+* colors Python:
+
+| Token | Code | Examples |
+|-------|------|----------|
+| Control flow and imports | 175 | `if`, `for`, `return`, `import`, `from`, `with`, `match` / `case` |
+| Other keywords and constants | 74 | `def`, `class`, `lambda`, `and`, `not`, `True`, `None`, `self` |
+| Built-in types, exceptions, class names | 79 | `int`, `str`, `dict`, `ValueError`, `class Point` |
+| Functions, calls, decorators | 187 | `def main`, `print(`, `@dataclass` |
+| Constants | 75 | `MAX_SIZE` |
+| Strings (also `'''...'''` / `"""..."""` over several lines) | 174 | `'a'`, `"text"`, `r'\d'`, `b".."`, `f"..."` |
+| String prefixes, f-string fields | 74 | `f`, `rb`, `{` `}` in `f"{x}"` |
+| Escape sequences | 180 | `\n`, `\x1b`, `\u00e8`, `{{` in f-strings (not in raw strings) |
+| Numbers | 151 | `42`, `1_000`, `0xFF`, `1e-3`, `2j` |
+| Comments | 65 | `# ...` |
+
 The codes are defined in a single `enum` at the top of the colorizer in `src/wincat.c`, so the palette can be changed in one place.
 
 ### Adding a new language
@@ -253,7 +268,7 @@ Append an entry to the `languages[]` table in `src/wincat.c`:
 - `colorize_fn` has the signature `void colorize_fn(const char *line, size_t len, int colored);`. It receives the content of one line, without its terminator, and must print it with `print_token()` (colored text) or `emit()` (plain text), so that options such as `-T` keep working.
 - `reset_fn` has the signature `void reset_fn(void);` and is called before each file, to clear any state carried between lines (such as an open block comment). Use `NULL` if the colorizer keeps no state.
 
-For C-like languages you can reuse `colorize_c` and `colorize_c_reset`.
+For C-like languages you can reuse `colorize_c` and `colorize_c_reset`; `colorize_py` is a second, complete example, with a state (an open triple-quoted string) carried from one line to the next. Lines always reach the colorizer whole, however long they are.
 
 Files whose extension is not in the table are printed exactly as they are, without any color codes.
 

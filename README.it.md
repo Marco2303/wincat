@@ -2,11 +2,11 @@
 
 <a href="README.md"><img src="docs/flags/gb.svg" width="20" height="14" alt="Bandiera del Regno Unito"> English</a>
 
-**wincat** è uno strumento a riga di comando per **Windows** che serve a revisionare uno o più file di testo direttamente nella console. Funziona come l'utility Unix `cat`: stampa a video ogni file, uno dopo l'altro, ed evidenzia la sintassi dei sorgenti C e C++ con i colori del tema *Dark+* di Visual Studio Code.
+**wincat** è uno strumento a riga di comando per **Windows** che serve a revisionare uno o più file di testo direttamente nella console. Funziona come l'utility Unix `cat`: stampa a video ogni file, uno dopo l'altro, ed evidenzia la sintassi dei sorgenti C, C++ e Python con i colori del tema *Dark+* di Visual Studio Code.
 
 L'eseguibile è distribuito come **`cat.exe`**: un unico file autonomo, senza installazione, senza DLL e senza file di configurazione.
 
-Versione attuale: **1.3.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
+Versione attuale: **1.4.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
 
 ![Pager di wincat in Windows PowerShell: quattro file C aperti in tab, con evidenziazione della sintassi](docs/screenshot-pager-tabs.png)
 
@@ -18,7 +18,7 @@ Versione attuale: **1.3.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
 - Caratteri jolly nei nomi dei file (`cat *.c`, `cat src\*.h`), espansi dal programma stesso, quindi funzionano sia in cmd sia in PowerShell.
 - Pager integrato (`-l`) che funziona come `less` di Unix: scorrimento avanti e indietro, salto a una riga, ricerca con evidenziazione delle corrispondenze. Con più file, ogni file si apre in un proprio tab, in una barra in cima allo schermo.
 - Opzioni in stile Unix: numerazione delle righe, compressione delle righe vuote, fine riga e tabulazioni visibili, opzioni brevi combinabili, `--help` e `--version`.
-- Evidenziazione della sintassi per i file `.c` e `.cpp` (estensione riconosciuta senza distinguere maiuscole e minuscole).
+- Evidenziazione della sintassi per i file C e C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) e Python (`.py`, `.pyw`, `.pyi`) (estensione riconosciuta senza distinguere maiuscole e minuscole).
 - Funziona sia in **PowerShell** sia in **cmd**: il programma attiva da solo il supporto ai colori ANSI nella console di Windows.
 - Output pulito quando viene rediretto: `cat file.c > out.txt` scrive testo semplice, senza codici di escape.
 - Un file che non si può leggere viene segnalato e saltato; gli altri file vengono stampati comunque.
@@ -240,6 +240,21 @@ I colori sono emessi come sequenze ANSI a 256 colori (`ESC[38;5;<codice>m`), ogn
 | Commenti | 65 | `#6A9955` | `// ...`, `/* ... */` (anche su più righe) |
 | Operatori, punteggiatura | 252 | `#D4D4D4` | `(`, `==`, `;` |
 
+Python usa la stessa tavolozza, applicata come fa il tema *Dark+* di VS Code con Python:
+
+| Elemento | Codice | Esempi |
+|----------|--------|--------|
+| Controllo del flusso e import | 175 | `if`, `for`, `return`, `import`, `from`, `with`, `match` / `case` |
+| Altre parole chiave e costanti | 74 | `def`, `class`, `lambda`, `and`, `not`, `True`, `None`, `self` |
+| Tipi predefiniti, eccezioni, nomi di classe | 79 | `int`, `str`, `dict`, `ValueError`, `class Point` |
+| Funzioni, chiamate, decoratori | 187 | `def main`, `print(`, `@dataclass` |
+| Costanti | 75 | `MAX_SIZE` |
+| Stringhe (anche `'''...'''` / `"""..."""` su più righe) | 174 | `'a'`, `"testo"`, `r'\d'`, `b".."`, `f"..."` |
+| Prefissi delle stringhe, campi delle f-string | 74 | `f`, `rb`, `{` `}` in `f"{x}"` |
+| Sequenze di escape | 180 | `\n`, `\x1b`, `\u00e8`, `{{` nelle f-string (non nelle stringhe raw) |
+| Numeri | 151 | `42`, `1_000`, `0xFF`, `1e-3`, `2j` |
+| Commenti | 65 | `# ...` |
+
 I codici sono definiti in un unico `enum` all'inizio del colorizzatore in `src/wincat.c`, quindi la tavolozza si cambia in un solo punto.
 
 ### Aggiungere un nuovo linguaggio
@@ -253,7 +268,7 @@ Aggiungi una voce alla tabella `languages[]` in `src/wincat.c`:
 - `colorize_fn` ha la firma `void colorize_fn(const char *line, size_t len, int colored);`. Riceve il contenuto di una riga, senza il terminatore, e deve stamparlo con `print_token()` (testo colorato) o `emit()` (testo semplice), così che opzioni come `-T` continuino a funzionare.
 - `reset_fn` ha la firma `void reset_fn(void);` e viene chiamata prima di ogni file, per azzerare lo stato portato da una riga all'altra (ad esempio un commento a blocco aperto). Usa `NULL` se il colorizzatore non ha stato.
 
-Per i linguaggi simili al C puoi riutilizzare `colorize_c` e `colorize_c_reset`.
+Per i linguaggi simili al C puoi riutilizzare `colorize_c` e `colorize_c_reset`; `colorize_py` è un secondo esempio completo, con uno stato (una stringa tra tripli apici aperta) che passa da una riga alla successiva. Le righe arrivano al colorizzatore sempre intere, per quanto siano lunghe.
 
 I file la cui estensione non è nella tabella vengono stampati esattamente come sono, senza codici colore.
 
