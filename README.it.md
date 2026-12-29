@@ -2,11 +2,11 @@
 
 <a href="README.md"><img src="docs/flags/gb.svg" width="20" height="14" alt="Bandiera del Regno Unito"> English</a>
 
-**wincat** è uno strumento a riga di comando per **Windows** che serve a revisionare uno o più file di testo direttamente nella console. Funziona come l'utility Unix `cat`: stampa a video ogni file, uno dopo l'altro, ed evidenzia la sintassi dei sorgenti C, C++, Python, JavaScript e Rust con i colori del tema *Dark+* di Visual Studio Code.
+**wincat** è uno strumento a riga di comando per **Windows** che serve a revisionare uno o più file di testo direttamente nella console. Funziona come l'utility Unix `cat`: stampa a video ogni file, uno dopo l'altro, ed evidenzia la sintassi dei sorgenti C, C++, Python, JavaScript, Rust e PowerShell con i colori del tema *Dark+* di Visual Studio Code.
 
 L'eseguibile è distribuito come **`cat.exe`**: un unico file autonomo, senza installazione, senza DLL e senza file di configurazione.
 
-Versione attuale: **1.6.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
+Versione attuale: **1.7.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
 
 ![Pager di wincat in Windows PowerShell: quattro file C aperti in tab, con evidenziazione della sintassi](docs/screenshot-pager-tabs.png)
 
@@ -18,7 +18,7 @@ Versione attuale: **1.6.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
 - Caratteri jolly nei nomi dei file (`cat *.c`, `cat src\*.h`), espansi dal programma stesso, quindi funzionano sia in cmd sia in PowerShell.
 - Pager integrato (`-l`) che funziona come `less` di Unix: scorrimento avanti e indietro, salto a una riga, ricerca con evidenziazione delle corrispondenze. Con più file, ogni file si apre in un proprio tab, in una barra in cima allo schermo.
 - Opzioni in stile Unix: numerazione delle righe, compressione delle righe vuote, fine riga e tabulazioni visibili, opzioni brevi combinabili, `--help` e `--version`.
-- Evidenziazione della sintassi per i file C e C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`), JavaScript (`.js`, `.mjs`, `.cjs`) e Rust (`.rs`) (estensione riconosciuta senza distinguere maiuscole e minuscole).
+- Evidenziazione della sintassi per i file C e C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`), JavaScript (`.js`, `.mjs`, `.cjs`), Rust (`.rs`) e PowerShell (`.ps1`, `.psm1`, `.psd1`) (estensione riconosciuta senza distinguere maiuscole e minuscole).
 - Funziona sia in **PowerShell** sia in **cmd**: il programma attiva da solo il supporto ai colori ANSI nella console di Windows.
 - Output pulito quando viene rediretto: `cat file.c > out.txt` scrive testo semplice, senza codici di escape.
 - Un file che non si può leggere viene segnalato e saltato; gli altri file vengono stampati comunque.
@@ -287,6 +287,22 @@ Rust usa la stessa tavolozza:
 | Sequenze di escape (non nelle stringhe raw) | 180 | `\n`, `\x7f`, `\u{e8}` |
 | Numeri, con suffissi | 151 | `1_000`, `0xFF_u8`, `2.5f64` (in `0..10` i punti sono un intervallo) |
 | Commenti | 65 | `// ...`, `/// ...`, `//! ...`, `/* /* annidati */ */` |
+
+PowerShell usa la stessa tavolozza; parole chiave e operatori sono riconosciuti con qualsiasi combinazione di maiuscole e minuscole (`ForEach`, `foreach`), come in PowerShell:
+
+| Elemento | Codice | Esempi |
+|----------|--------|--------|
+| Controllo del flusso | 175 | `if`, `elseif`, `foreach`, `switch`, `return`, `try`, `catch`, `throw` |
+| Altre parole chiave, operatori, `$true` / `$false` / `$null` | 74 | `function`, `param`, `begin`, `class`, `-eq`, `-like`, `-match`, `-and`, `-f` |
+| Variabili (anche dentro le stringhe `"..."`) | 117 | `$percorso`, `${mia var}`, `$env:PATH`, `$_`, `@splat` |
+| Cmdlet, funzioni, metodi | 187 | `Get-ChildItem`, `function Get-Report`, `.GetFileName(` |
+| Tipi, attributi | 79 | `[string]`, `[System.IO.Path]`, `[CmdletBinding()]` |
+| Parametri | 75 | `-Path`, `-Recurse` |
+| Stringhe, here-string (anche su più righe) | 174 | `'letterale'`, `"Ciao $nome"`, `@"..."@`, `@'...'@` |
+| Sottoespressioni `$(` `)` nelle stringhe | 74 | `"Dimensione: $($file.Length)"` |
+| Sequenze di escape | 180 | `` `n ``, `` `t ``, `''` nelle stringhe tra apici singoli |
+| Numeri | 151 | `42`, `0xFF`, `1.5`, `10MB` |
+| Commenti | 65 | `# ...`, `<# ... #>` (anche su più righe) |
 
 I codici sono definiti in un unico `enum` all'inizio del colorizzatore in `src/wincat.c`, quindi la tavolozza si cambia in un solo punto.
 

@@ -1,7 +1,7 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
  *          in the console, with syntax highlighting for C, C++, Python,
- *          JavaScript and Rust sources.
+ *          JavaScript, Rust and PowerShell sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -57,7 +57,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.6.0"
+#define WINCAT_VERSION  "1.7.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -92,8 +92,8 @@ static void print_help(void)
 "Usage: " PROGRAM_NAME " [OPTION]... FILE...\n"
 "Print the contents of one or more FILEs to standard output, one after the\n"
 "other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp),\n"
-"Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs) and Rust (.rs)\n"
-"sources.\n"
+"Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs), Rust (.rs) and\n"
+"PowerShell (.ps1, .psm1, .psd1) sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -1813,6 +1813,415 @@ static void colorize_rs(const char *line, size_t len, int colored)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * PowerShell (.ps1, .psm1, .psd1)
+ *
+ * Same palette, mapped the way VS Code Dark+ colors PowerShell. Keywords
+ * and operators are case-insensitive, as in PowerShell itself:
+ *   - control flow (if, foreach, switch, return, try, throw...) purple;
+ *   - other keywords (function, param, begin, class...), $true / $false /
+ *     $null and the operators -eq, -like, -match, -and, -f... blue;
+ *   - variables ($name, $env:PATH, ${name}, $_, @splat) light blue, and
+ *     inside "..." strings too, with $(...) subexpressions;
+ *   - cmdlets (Verb-Noun such as Get-ChildItem), the name after
+ *     "function" and method calls yellow;
+ *   - type literals and attributes ([string], [System.IO.Path],
+ *     [CmdletBinding()]) teal; parameters (-Path, -Recurse) bright blue;
+ *   - strings '...' and "..." (also over several lines), here-strings
+ *     @"..."@ and @'...'@, escapes `n `t ``; comments # and <# ... #>;
+ *     numbers (42, 0xFF, 1.5, 10MB).
+ * An open block comment, string or here-string goes on to the next line.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow (purple in Dark+). */
+static const char *const ps_control[] = {
+    "if", "elseif", "else", "switch", "foreach", "for", "while", "do",
+    "until", "break", "continue", "return", "try", "catch", "finally",
+    "throw", "trap", "exit"
+};
+
+/* Other keywords (blue in Dark+). */
+static const char *const ps_keywords[] = {
+    "function", "filter", "param", "begin", "process", "end", "clean",
+    "class", "enum", "using", "in", "data", "dynamicparam", "hidden",
+    "static", "workflow", "configuration", "parallel", "sequence",
+    "inlinescript"
+};
+
+/* Operators written as words, after the '-' (blue in Dark+). */
+static const char *const ps_operators[] = {
+    "eq", "ne", "gt", "ge", "lt", "le", "like", "notlike", "match",
+    "notmatch", "contains", "notcontains", "in", "notin", "replace",
+    "ieq", "ine", "igt", "ige", "ilt", "ile", "ilike", "inotlike",
+    "imatch", "inotmatch", "icontains", "inotcontains", "iin", "inotin",
+    "ireplace", "ceq", "cne", "cgt", "cge", "clt", "cle", "clike",
+    "cnotlike", "cmatch", "cnotmatch", "ccontains", "cnotcontains", "cin",
+    "cnotin", "creplace", "and", "or", "xor", "not", "band", "bor", "bxor",
+    "bnot", "shl", "shr", "is", "isnot", "as", "split", "isplit", "csplit",
+    "join", "f"
+};
+
+/* Like word_in(), but ignoring case (PowerShell keywords). */
+static int word_in_ci(const char *const *list, size_t count, const char *s, size_t n)
+{
+    for (size_t k = 0; k < count; k++) {
+        if (strlen(list[k]) != n) {
+            continue;
+        }
+        size_t m = 0;
+        while (m < n && tolower((unsigned char)s[m]) == list[k][m]) {
+            m++;
+        }
+        if (m == n) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+#define WORD_IN_CI(list, s, n) word_in_ci((list), sizeof(list) / sizeof((list)[0]), (s), (n))
+
+/* Keywords followed by the name of a function. */
+static const char *const ps_function_words[] = { "function", "filter" };
+
+static int ps_in_comment;  /* a <# ... #> comment is open */
+static char ps_string;     /* open string: '"', '\'', 'H' (@"), 'h' (@'), 0 */
+static int ps_expect;      /* 'f' after function / filter */
+
+static void colorize_ps_reset(void)
+{
+    ps_in_comment = 0;
+    ps_string = 0;
+    ps_expect = 0;
+}
+
+static int ps_name_char(char c)
+{
+    return isalnum((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80;
+}
+
+/* Length of the variable starting at the '$' or '@' line[i], or 0. */
+static size_t ps_variable_length(const char *line, size_t len, size_t i)
+{
+    size_t j = i + 1;
+    if (j >= len) {
+        return 0;
+    }
+    if (line[i] == '$' && line[j] == '{') {        /* ${any name} */
+        while (j < len && line[j] != '}') {
+            j++;
+        }
+        return (j < len ? j + 1 : len) - i;
+    }
+    if (line[i] == '$' && strchr("_?$^", line[j]) != NULL &&
+        !(line[j] == '_' && j + 1 < len && ps_name_char(line[j + 1]))) {
+        return 2;                                   /* $_ $? $$ $^ */
+    }
+    if (!ps_name_char(line[j])) {
+        return 0;
+    }
+    while (j < len && ps_name_char(line[j])) {
+        j++;
+    }
+    /* Scope or drive: $env:PATH, $script:count. */
+    if (j + 1 < len && line[j] == ':' && ps_name_char(line[j + 1])) {
+        j++;
+        while (j < len && ps_name_char(line[j])) {
+            j++;
+        }
+    }
+    return j - i;
+}
+
+/* Color of the variable line[i..i+n): $true, $false and $null are blue. */
+static int ps_variable_color(const char *line, size_t i, size_t n)
+{
+    static const char *const constants[] = { "true", "false", "null" };
+    return WORD_IN_CI(constants, line + i + 1, n - 1) ? COL_KEYWORD : COL_VARIABLE;
+}
+
+/*
+ * Prints the body of a string from line[*i] up to and including its end.
+ * kind: '\'' literal ('' is a quote), '"' expandable, 'h' / 'H' the same
+ * as here-strings, which end only at a line starting with '@ or "@.
+ * Expandable strings show `escapes, $variables and $(...) subexpressions.
+ * Returns 1 if the string was closed on this line.
+ */
+static int print_ps_string(const char *line, size_t len, size_t *i, char kind, int colored)
+{
+    int here = (kind == 'h' || kind == 'H');
+    int expand = (kind == '"' || kind == 'H');
+    char quote = (kind == '\'' || kind == 'h') ? '\'' : '"';
+    size_t start = *i;
+    size_t j = *i;
+
+    if (here && j == 0 && len >= 2 && line[0] == quote && line[1] == '@') {
+        print_token(colored, COL_STRING, line, 2);
+        *i = 2;
+        return 1;
+    }
+    while (j < len) {
+        char c = line[j];
+        if (!here && c == quote) {
+            if (j + 1 < len && line[j + 1] == quote) {  /* doubled quote */
+                print_token(colored, COL_STRING, line + start, j - start);
+                print_token(colored, COL_ESCAPE, line + j, 2);
+                j += 2;
+                start = j;
+                continue;
+            }
+            j++;
+            print_token(colored, COL_STRING, line + start, j - start);
+            *i = j;
+            return 1;
+        }
+        if (expand && c == '`' && j + 1 < len) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            print_token(colored, COL_ESCAPE, line + j, 2);
+            j += 2;
+            start = j;
+            continue;
+        }
+        if (expand && c == '$' && j + 1 < len && line[j + 1] == '(') {
+            print_token(colored, COL_STRING, line + start, j - start);
+            size_t k = j + 2;
+            int depth = 1;
+            while (k < len) {
+                if (line[k] == '(') {
+                    depth++;
+                } else if (line[k] == ')' && --depth == 0) {
+                    break;
+                }
+                k++;
+            }
+            print_token(colored, COL_KEYWORD, line + j, 2);
+            print_token(colored, COL_VARIABLE, line + j + 2, k - j - 2);
+            j = k;
+            if (j < len) {
+                print_token(colored, COL_KEYWORD, line + j, 1);
+                j++;
+            }
+            start = j;
+            continue;
+        }
+        if (expand && c == '$') {
+            size_t n = ps_variable_length(line, len, j);
+            if (n > 0) {
+                print_token(colored, COL_STRING, line + start, j - start);
+                print_token(colored, ps_variable_color(line, j, n), line + j, n);
+                j += n;
+                start = j;
+                continue;
+            }
+        }
+        j++;
+    }
+    print_token(colored, COL_STRING, line + start, len - start);
+    *i = len;
+    return 0;
+}
+
+static void colorize_ps(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+    int type_ok = 1; /* a '[' here starts a type literal, not an index */
+
+    if (ps_in_comment) {
+        size_t j = 0;
+        while (j + 1 < len && !(line[j] == '#' && line[j + 1] == '>')) {
+            j++;
+        }
+        if (j + 1 < len) {
+            j += 2;
+            ps_in_comment = 0;
+        } else {
+            j = len;
+        }
+        print_token(colored, COL_COMMENT, line, j);
+        i = j;
+    } else if (ps_string != 0) {
+        if (print_ps_string(line, len, &i, ps_string, colored)) {
+            ps_string = 0;
+        }
+    }
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* Block comment <# ... #> and line comment #. */
+        if (c == '<' && i + 1 < len && line[i + 1] == '#') {
+            size_t j = i + 2;
+            while (j + 1 < len && !(line[j] == '#' && line[j + 1] == '>')) {
+                j++;
+            }
+            if (j + 1 < len) {
+                j += 2;
+            } else {
+                j = len;
+                ps_in_comment = 1;
+            }
+            print_token(colored, COL_COMMENT, line + i, j - i);
+            i = j;
+            continue;
+        }
+        if (c == '#') {
+            print_token(colored, COL_COMMENT, line + i, len - i);
+            break;
+        }
+
+        /* Here-strings @" ... "@ and @' ... '@ (the opener ends the line). */
+        if (c == '@' && i + 1 < len && (line[i + 1] == '"' || line[i + 1] == '\'')) {
+            ps_string = line[i + 1] == '"' ? 'H' : 'h';
+            print_token(colored, COL_STRING, line + i, len - i);
+            break;
+        }
+
+        /* Strings. */
+        if (c == '"' || c == '\'') {
+            print_token(colored, COL_STRING, line + i, 1);
+            i++;
+            if (!print_ps_string(line, len, &i, c, colored)) {
+                ps_string = c;
+            }
+            type_ok = 0;
+            continue;
+        }
+
+        /* Variables: $name, ${name}, $env:PATH, $_, and @splat. */
+        if (c == '$' || (c == '@' && i + 1 < len && ps_name_char(line[i + 1]))) {
+            size_t n = ps_variable_length(line, len, i);
+            if (n > 0) {
+                print_token(colored, ps_variable_color(line, i, n), line + i, n);
+                i += n;
+                type_ok = 0;
+                continue;
+            }
+        }
+
+        /* Type literal or attribute: [string], [System.IO.Path], [Parameter(...)]. */
+        if (c == '[' && type_ok) {
+            size_t j = i + 1;
+            if (j < len && (isalpha((unsigned char)line[j]) || line[j] == '_')) {
+                while (j < len && (ps_name_char(line[j]) || line[j] == '.')) {
+                    j++;
+                }
+                print_token(colored, COL_PUNCT, line + i, 1);
+                print_token(colored, COL_TYPE, line + i + 1, j - i - 1);
+                i = j;
+                continue;
+            }
+        }
+
+        /* Parameter (-Path) or word operator (-eq, -and, -f). */
+        if (c == '-' && i + 1 < len && isalpha((unsigned char)line[i + 1]) &&
+            (i == 0 || !ps_name_char(line[i - 1]))) {
+            size_t j = i + 1;
+            while (j < len && (ps_name_char(line[j]) || line[j] == '-')) {
+                j++;
+            }
+            int op = WORD_IN_CI(ps_operators, line + i + 1, j - i - 1);
+            print_token(colored, op ? COL_KEYWORD : COL_CONSTANT, line + i, j - i);
+            i = j;
+            type_ok = 1;
+            continue;
+        }
+
+        /* Word: keyword, cmdlet (Verb-Noun), function, method or member. */
+        if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80) {
+            size_t start = i;
+            int cmdlet = 0;
+            while (i < len && (ps_name_char(line[i]) ||
+                               (line[i] == '-' && i + 1 < len && isalpha((unsigned char)line[i + 1])))) {
+                if (line[i] == '-') {
+                    cmdlet = 1;
+                }
+                i++;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+            int member = (start > 0 && line[start - 1] == '.');
+            int call = (i < len && line[i] == '(');
+
+            int color;
+            if (ps_expect == 'f') {
+                color = COL_FUNCTION;
+            } else if (cmdlet) {
+                color = COL_FUNCTION;
+            } else if (member) {
+                color = call ? COL_FUNCTION : COL_VARIABLE;
+            } else if (WORD_IN_CI(ps_control, w, n)) {
+                color = COL_CONTROL;
+            } else if (WORD_IN_CI(ps_keywords, w, n)) {
+                color = COL_KEYWORD;
+            } else if (call) {
+                color = COL_FUNCTION;
+            } else {
+                color = COL_PUNCT;     /* plain words, commands, arguments */
+            }
+            ps_expect = (!member && WORD_IN_CI(ps_function_words, w, n)) ? 'f' : 0;
+            print_token(colored, color, w, n);
+            type_ok = 0;
+            continue;
+        }
+        ps_expect = 0;
+
+        /* Number: 42, 0xFF, 1.5, 1e3, 10MB, 5l. */
+        if (isdigit((unsigned char)c) ||
+            (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1]))) {
+            size_t start = i;
+            int dot = 0;
+            while (i < len) {
+                char d = line[i];
+                if (isalnum((unsigned char)d)) {
+                    i++;
+                } else if (d == '.' && !dot && i + 1 < len && isdigit((unsigned char)line[i + 1])) {
+                    dot = 1;
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            print_token(colored, COL_NUMBER, line + start, i - start);
+            type_ok = 0;
+            continue;
+        }
+
+        /* Run of operators and punctuation. */
+        {
+            size_t start = i;
+            while (i < len) {
+                char d = line[i];
+                if (d == ' ' || d == '\t' || d == '"' || d == '\'' || d == '$' ||
+                    d == '#' || d == '_' || isalnum((unsigned char)d) ||
+                    !ispunct((unsigned char)d)) {
+                    break;
+                }
+                if ((d == '@' || d == '[' || d == '-' || d == '<') && i > start) {
+                    break; /* may start a here-string, type, parameter, comment */
+                }
+                i++;
+                if (d == '[' || d == '-' || d == '@') {
+                    break;
+                }
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            char last = line[i - 1];
+            type_ok = (last != ')' && last != ']');
+            print_token(colored, COL_PUNCT, line + start, i - start);
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -1848,6 +2257,9 @@ static const struct Language {
     { ".mjs", "JavaScript", colorize_js, colorize_js_reset },
     { ".cjs", "JavaScript", colorize_js, colorize_js_reset },
     { ".rs",  "Rust",   colorize_rs, colorize_rs_reset },
+    { ".ps1", "PowerShell", colorize_ps, colorize_ps_reset },
+    { ".psm1", "PowerShell", colorize_ps, colorize_ps_reset },
+    { ".psd1", "PowerShell", colorize_ps, colorize_ps_reset },
 };
 
 /* Returns the language matching the file extension, or NULL. */

@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.7.0] - 2026-12-29
+
+### Added
+
+- PowerShell syntax highlighting for `.ps1`, `.psm1` and `.psd1` files, in the VS Code *Dark+* colors: case-insensitive keywords and word operators (`-eq`, `-like`, `-and`...), variables (`$name`, `${name}`, `$env:PATH`, `@splat`) also inside expandable strings, `$(...)` subexpressions, cmdlets (Verb-Noun), functions and methods, type literals and attributes, parameters, strings and here-strings over several lines, backtick escapes, numbers with size suffixes (`10MB`) and comments including `<# ... #>`.
+
 ## [1.6.0] - 2026-12-29
 
 ### Added
@@ -66,6 +72,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.7.0]: https://github.com/Marco2303/wincat/releases/tag/v1.7.0
 [1.6.0]: https://github.com/Marco2303/wincat/releases/tag/v1.6.0
 [1.5.0]: https://github.com/Marco2303/wincat/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Marco2303/wincat/releases/tag/v1.4.0
