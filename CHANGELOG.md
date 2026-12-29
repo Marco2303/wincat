@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.3.0] - 2026-12-29
+
+### Added
+
+- Pager tabs: with `-l` and several files, each file opens in its own tab, listed in a tab bar at the top of the screen. `Tab` / `Shift+Tab` (or `:n` / `:p`) switch file, `Alt+1`..`Alt+9` jump to file N, `:x` goes to the first file, `x` (or `:d`) closes the current file. Every tab keeps its own position.
+- Pager search across files: when a search finds no more matches in the current file, the pager asks whether to search the other files.
+
+### Changed
+
+- In the pager, line numbers start from 1 in every file and the `--- Contents of ...` header is no longer shown (the tab bar names the file).
+
 ## [1.2.0] - 2026-12-29
 
 ### Added
@@ -32,6 +43,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.3.0]: https://github.com/Marco2303/wincat/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Marco2303/wincat/releases/tag/v1.2.0
 [1.1.0]: https://github.com/Marco2303/wincat/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Marco2303/wincat/releases/tag/v1.0.0

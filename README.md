@@ -4,13 +4,13 @@
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
 
-Current version: **1.2.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ## Features
 
 - Prints one or more text files to standard output, each preceded by a header line with its path; `-` reads standard input.
 - Wildcards in file names (`cat *.c`, `cat src\*.h`), expanded by the program itself, so they work in both cmd and PowerShell.
-- Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches.
+- Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches. With several files, each file opens in its own tab, in a tab bar at the top of the screen.
 - Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
 - Syntax highlighting for `.c` and `.cpp` files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
@@ -92,7 +92,7 @@ With several files, each one is preceded by its header and separated from the pr
 
 ## Pager
 
-With `-l` (`--less`) the program does not scroll the text past you: it shows it in a full-screen viewer that works like the Unix `less` command, and waits for your keys. All the other options still apply (colors, `-n`, `-s`, headers, several files).
+With `-l` (`--less`) the program does not scroll the text past you: it shows it in a full-screen viewer that works like the Unix `less` command, and waits for your keys. All the other options still apply (colors, `-n`, `-s`, wildcards, several files).
 
 The pager uses the console's alternate screen, so when you quit with `q` the console looks exactly as before. Long lines are wrapped to the window width, and the window can be resized while the pager is open.
 
@@ -116,9 +116,37 @@ Commands marked with \* accept a number typed before them, `N` (for example `50g
 | `h` `H` | show the list of commands |
 | `q` `Q` | quit |
 
+### Several files: tabs
+
+When the pager opens two or more files (`cat -l *.c`, `cat -l a.c b.h`), the files are not joined one after the other: each file gets its own **tab**, and a tab bar at the top of the screen lists them, numbered from 1, with the current one highlighted. When there are more tabs than fit in the window, the bar scrolls to keep the current tab visible and shows `<` / `>` where tabs are hidden.
+
+```
+ 1 main.c   2 utils.c   3 utils.h   4 README.md
+```
+
+| Keys | Action |
+|------|--------|
+| `Tab` / `:n` | next file (after the last one, back to the first) |
+| `Shift+Tab` / `:p` | previous file |
+| `Alt+1` ... `Alt+9` | go to file N of the tab bar |
+| `:x` | first file |
+| `x` / `:d` | close the current file; closing the last one exits |
+
+These keys were chosen so that they do not clash with Windows, cmd, PowerShell or Windows Terminal: `Alt+Tab` belongs to Windows, `Ctrl+Tab` and `Ctrl+Alt+1..9` switch tabs in Windows Terminal, and `Alt+arrows` move between panes. The `:n` / `:p` / `:x` / `:d` commands are the ones of Unix `less`.
+
+Every tab keeps its own position, and the status line shows the file name and `(file N of M)`. Line numbers (`-n`, `-b`) start from 1 in every file, and the `--- Contents of ...` header line is not shown, because the tab bar already names the file.
+
+The search pattern is shared by all the tabs. When a search (`/`, `?`, `n`, `N`) finds no more matches in the current file, the pager asks:
+
+```
+Pattern not found in this file. Search the other files? (y/n)
+```
+
+With `y` it opens the next file (in the search direction, wrapping around) that contains the pattern, at its first match (searching backward, at its last match); with any other key the search stops in the current file.
+
 Searches look for plain text (not regular expressions) and ignore case when the pattern has no uppercase letters, like `less -i`. Matches are highlighted in reverse video; the line with the match is moved to the top of the screen. In the search prompt, `Backspace` deletes, `Esc` cancels and `Enter` with an empty pattern repeats the previous search.
 
-The status line at the bottom shows the file name, the visible lines, the position in percent and `(END)` at the end of the text. Line numbers in the pager count the output lines, headers included.
+The status line at the bottom shows the file name, the visible lines, the position in percent and `(END)` at the end of the text.
 
 When the output is not a console (redirected to a file or a pipe), `-l` is ignored and the text is printed as usual, as `less` does. Standard input can be paged too: `type log.txt | cat -l -` reads the text from the pipe and the keys from the keyboard.
 

@@ -56,7 +56,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.2.0"
+#define WINCAT_VERSION  "1.3.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -123,13 +123,16 @@ static void print_help(void)
 "Pager (-l): scroll with j/k or the arrow keys (one line), Space/b or\n"
 "PgDn/PgUp (one window), g/G (first/last line); search with /pattern\n"
 "(forward) or ?pattern (backward), then n/N for the next/previous match;\n"
-"h shows all the pager commands, q quits. When the output is not a\n"
-"console, -l is ignored.\n"
+"h shows all the pager commands, q quits. With several files, each file\n"
+"opens in a tab: Tab/Shift+Tab (or :n/:p) switch file, Alt+1..9 go to file\n"
+"N, x closes the current file. When the output is not a console, -l is\n"
+"ignored.\n"
 "\n"
 "Examples:\n"
 "  " PROGRAM_NAME " main.c            show main.c with syntax highlighting\n"
 "  " PROGRAM_NAME " -n a.c b.h        show a.c and b.h with line numbers\n"
 "  " PROGRAM_NAME " -l -n main.c      browse main.c with line numbers\n"
+"  " PROGRAM_NAME " -l *.c            browse all C sources, one tab per file\n"
 "  " PROGRAM_NAME " *.c *.h           show all C sources and headers in the\n"
 "                        current directory\n"
 "  " PROGRAM_NAME " -qs notes.txt     show notes.txt without header and\n"
@@ -279,10 +282,41 @@ static void buf_printf(Buffer *b, const char *format, ...)
 
 /*
  * Destination of the printed files: standard output, or, in pager mode, a
- * memory buffer that the pager shows once all files have been read.
+ * memory buffer per file; the pager shows them, one tab per file, once all
+ * files have been read.
  */
 static Buffer capture;
 static int capturing = 0;
+
+/* A captured file, shown in the pager as a tab. */
+typedef struct {
+    char *title;  /* file name as given ("(standard input)" for -) */
+    char *text;   /* captured output (may be NULL when empty) */
+    size_t len;
+} PagerDoc;
+
+static PagerDoc *docs = NULL;
+static int doc_count = 0;
+
+/* Stores the current capture as a new pager document. */
+static void capture_finish(const char *title)
+{
+    PagerDoc *grown = realloc(docs, (size_t)(doc_count + 1) * sizeof(*docs));
+    char *copy = malloc(strlen(title) + 1);
+    if (grown == NULL || copy == NULL) {
+        free(copy);
+        docs = grown != NULL ? grown : docs;
+        free(capture.data);
+    } else {
+        strcpy(copy, title);
+        docs = grown;
+        docs[doc_count].title = copy;
+        docs[doc_count].text = capture.data;
+        docs[doc_count].len = capture.len;
+        doc_count++;
+    }
+    memset(&capture, 0, sizeof(capture));
+}
 
 static void out_write(const char *s, size_t n)
 {
@@ -761,6 +795,9 @@ static void print_stream(FILE *in, const struct Language *lang, int colored)
 /*
  * Prints one file ("-" is standard input), preceded by a header line with
  * its path unless -q was given. Files are separated by a blank line.
+ * In pager mode each file is captured on its own, without header (the
+ * pager shows the name in its tab bar) and with line numbers starting
+ * again from 1.
  * Returns EXIT_OK, EXIT_OPEN_ERROR or EXIT_READ_ERROR.
  */
 static int print_file(const char *file_path, int colored)
@@ -774,7 +811,12 @@ static int print_file(const char *file_path, int colored)
         return EXIT_OPEN_ERROR;
     }
 
-    if (!opt.no_header) {
+    if (capturing) {
+        memset(&capture, 0, sizeof(capture));
+        line_number = 0;
+        output_at_line_start = 1;
+        prev_blank = 0;
+    } else if (!opt.no_header) {
         /* Finish a last line without terminator before the next header. */
         if (!output_at_line_start) {
             out_char('\n');
@@ -801,6 +843,9 @@ static int print_file(const char *file_path, int colored)
     }
     if (!is_stdin) {
         fclose(file);
+    }
+    if (capturing) {
+        capture_finish(display_name);
     }
     return result;
 }
@@ -866,11 +911,10 @@ static int compare_names(const void *a, const void *b)
 }
 
 /*
- * Prints every file matching the wildcard pattern. *printed is increased by
- * the number of files printed. Returns EXIT_OK, or EXIT_OPEN_ERROR when no
- * file matches, or the worst result of print_file().
+ * Prints every file matching the wildcard pattern. Returns EXIT_OK, or
+ * EXIT_OPEN_ERROR when no file matches, or the worst result of print_file().
  */
-static int print_pattern(const char *pattern, int colored, int *printed)
+static int print_pattern(const char *pattern, int colored)
 {
     /* Split "dir\name": wildcards are expanded in the name part only. */
     const char *base = pattern;
@@ -934,9 +978,6 @@ static int print_pattern(const char *pattern, int colored, int *printed)
     int worst = EXIT_OK;
     for (size_t i = 0; i < count; i++) {
         int result = print_file(names[i], colored);
-        if (result == EXIT_OK || result == EXIT_READ_ERROR) {
-            (*printed)++;
-        }
         if (result > worst) {
             worst = result;
         }
@@ -956,7 +997,12 @@ static int print_pattern(const char *pattern, int colored, int *printed)
  *     restored when the pager exits;
  *   - long lines are wrapped to the window width; the window can be resized;
  *   - keys follow less: j/k, Space/b, d/u, g/G, /pattern, ?pattern, n/N,
- *     numeric prefixes, h for help, q to quit (see pager_help_text).
+ *     numeric prefixes, h for help, q to quit (see pager_help_text);
+ *   - with several files, each file is a tab in a bar at the top of the
+ *     screen: Tab / Shift+Tab (or :n / :p) switch file, Alt+1..9 jump to
+ *     file N, x closes the current file. Every tab keeps its own position;
+ *     the search pattern is shared, and when a search finds nothing more in
+ *     the current file the pager asks whether to search the other files.
  *
  * The pager is available on Windows only. When standard output is not a
  * console (redirected to a file or a pipe), -l is ignored and the text is
@@ -968,7 +1014,9 @@ static int print_pattern(const char *pattern, int colored, int *printed)
 /* Key codes returned by pager_read_key() for non-character keys. */
 enum {
     KEY_UP = 0x10000, KEY_DOWN, KEY_PGUP, KEY_PGDN, KEY_HOME, KEY_END,
-    KEY_RESIZE, KEY_NONE
+    KEY_RESIZE, KEY_BACKTAB, KEY_NONE,
+    KEY_ALT_1, /* KEY_ALT_1 + n - 1 = Alt+n, for n = 1..9 */
+    KEY_ALT_9 = KEY_ALT_1 + 8
 };
 
 /* One screen row: a slice of a captured line, wrapped to the window width. */
@@ -982,20 +1030,28 @@ typedef struct {
 typedef struct {
     const char *text;   /* captured text */
     size_t text_len;
-    const char *title;  /* shown in the status line */
-    PagerRow *rows;
+    const char *title;  /* shown in the status line and in the tab */
+    PagerRow *rows;     /* NULL until the text is wrapped */
     size_t row_count;
     size_t line_count;  /* logical lines */
-    int width;          /* window size, status line included in height */
-    int height;
+    int width;          /* window size the rows were wrapped for */
+    int height;         /* (status line and tab bar included) */
+    int bar;            /* screen rows used by the tab bar: 0 or 1 */
     size_t top;         /* index of the first row on screen */
-    char pattern[256];  /* last search pattern ("" = none) */
-    int search_backward;/* direction of the last search */
     char message[160];  /* one-shot message for the status line */
 } Pager;
 
 static HANDLE pager_in;   /* console input (CONIN$) */
 static HANDLE pager_out;  /* console output */
+
+/* The open files (tabs) and the selected one. */
+static Pager *tabs;
+static int tab_count;
+static int tab_current;
+
+/* Search state, shared by all tabs. */
+static char search_pattern[256]; /* last search pattern ("" = none) */
+static int search_backward;      /* direction of the last search */
 
 /* Gets the size of the visible console window. */
 static void pager_window_size(int *width, int *height)
@@ -1135,10 +1191,14 @@ static int pager_wrap(Pager *p)
     return 0;
 }
 
-/* Number of text rows on screen (the last screen line is the status line). */
+/*
+ * Number of text rows on screen: the last screen line is the status line,
+ * and with several files the first one is the tab bar.
+ */
 static size_t pager_page(const Pager *p)
 {
-    return (size_t)(p->height - 1);
+    int rows = p->height - 1 - p->bar;
+    return rows > 0 ? (size_t)rows : 1;
 }
 
 /* Largest valid value of p->top. */
@@ -1245,13 +1305,13 @@ static void pager_draw_row(const Pager *p, Buffer *frame, size_t r)
     size_t plain_len = pager_row_plain(p, r, plain, sizeof(plain));
     unsigned char in_match[4096];
     memset(in_match, 0, plain_len);
-    if (p->pattern[0] != '\0') {
-        int icase = pattern_ignores_case(p->pattern);
-        size_t m = strlen(p->pattern);
-        long at = find_in(plain, plain_len, p->pattern, 0, icase);
+    if (search_pattern[0] != '\0') {
+        int icase = pattern_ignores_case(search_pattern);
+        size_t m = strlen(search_pattern);
+        long at = find_in(plain, plain_len, search_pattern, 0, icase);
         while (at >= 0) {
             memset(in_match + at, 1, m);
-            at = find_in(plain, plain_len, p->pattern, (size_t)at + m, icase);
+            at = find_in(plain, plain_len, search_pattern, (size_t)at + m, icase);
         }
     }
 
@@ -1289,15 +1349,85 @@ static void pager_draw_row(const Pager *p, Buffer *frame, size_t r)
     buf_write(frame, "\x1b[0m", 4);
 }
 
+/* Name shown in a tab: the file name without its directory. */
+static const char *tab_label(const Pager *t)
+{
+    const char *name = t->title;
+    for (const char *c = t->title; *c != '\0'; c++) {
+        if (*c == '/' || *c == '\\' || *c == ':') {
+            name = c + 1;
+        }
+    }
+    return *name != '\0' ? name : t->title;
+}
+
+/* Width of tab i in the bar: " N name " (names longer than 30 cut). */
+static int tab_width(int i)
+{
+    char number[16];
+    int digits = snprintf(number, sizeof(number), "%d", i + 1);
+    size_t len = strlen(tab_label(&tabs[i]));
+    return digits + (int)(len > 30 ? 30 : len) + 3;
+}
+
+/*
+ * Draws the tab bar on the first screen line: one tab per file, numbered
+ * from 1, the current one in reverse video. When the tabs do not fit, the
+ * bar scrolls to keep the current tab visible; '<' and '>' mark hidden tabs.
+ */
+static void pager_draw_tabs(const Pager *p, Buffer *frame)
+{
+    int avail = p->width - 3; /* room for the '<' and '>' markers */
+    int first = 0;
+    for (;;) {
+        int used = 0;
+        for (int i = first; i <= tab_current; i++) {
+            used += tab_width(i) + 1;
+        }
+        if (used <= avail || first == tab_current) {
+            break;
+        }
+        first++;
+    }
+
+    buf_write(frame, "\x1b[1;1H\x1b[0m\x1b[2K", 13);
+    buf_write(frame, first > 0 ? "\x1b[90m<\x1b[0m" : " ", first > 0 ? 11 : 1);
+    int col = 1;
+    int last = first;
+    for (int i = first; i < tab_count; i++) {
+        int w = tab_width(i);
+        if (col + w + 1 > avail + 1 && i > first) {
+            break;
+        }
+        const char *label = tab_label(&tabs[i]);
+        size_t len = strlen(label);
+        buf_write(frame, i == tab_current ? "\x1b[1;7m" : "\x1b[90m", i == tab_current ? 6 : 5);
+        if (len > 30) {
+            buf_printf(frame, " %d ...%s ", i + 1, label + len - 27);
+        } else {
+            buf_printf(frame, " %d %s ", i + 1, label);
+        }
+        buf_write(frame, "\x1b[0m ", 5);
+        col += w + 1;
+        last = i;
+    }
+    if (last < tab_count - 1) {
+        buf_write(frame, "\x1b[90m>\x1b[0m", 11);
+    }
+}
+
 /* Redraws the whole screen, ending with the status line. */
 static void pager_draw(Pager *p, const char *prompt)
 {
     Buffer frame = { NULL, 0, 0 };
     buf_write(&frame, "\x1b[?25l", 6); /* hide the cursor while drawing */
 
+    if (p->bar) {
+        pager_draw_tabs(p, &frame);
+    }
     size_t page = pager_page(p);
     for (size_t y = 0; y < page; y++) {
-        buf_printf(&frame, "\x1b[%u;1H\x1b[0m\x1b[2K", (unsigned)(y + 1));
+        buf_printf(&frame, "\x1b[%u;1H\x1b[0m\x1b[2K", (unsigned)(y + 1 + (size_t)p->bar));
         size_t r = p->top + y;
         if (r < p->row_count) {
             pager_draw_row(p, &frame, r);
@@ -1321,9 +1451,13 @@ static void pager_draw(Pager *p, const char *prompt)
         size_t last_line = last ? p->rows[last - 1].line + 1 : 0;
         unsigned percent = p->row_count ? (unsigned)(last * 100 / p->row_count) : 100;
         int at_end = (p->top >= pager_max_top(p));
-        snprintf(status, sizeof(status), "%s  lines %zu-%zu/%zu  %u%%%s  (h: help, q: quit)",
-                 p->title, first_line, last_line, p->line_count, percent,
-                 at_end ? "  (END)" : "");
+        char file_of[32] = "";
+        if (p->bar) {
+            snprintf(file_of, sizeof(file_of), "  (file %d of %d)", tab_current + 1, tab_count);
+        }
+        snprintf(status, sizeof(status), "%s%s  lines %zu-%zu/%zu  %u%%%s  (h: help, %sq: quit)",
+                 p->title, file_of, first_line, last_line, p->line_count, percent,
+                 at_end ? "  (END)" : "", p->bar ? "Tab: next file, " : "");
     }
     size_t status_len = strlen(status);
     if (status_len > (size_t)p->width - 1) {
@@ -1344,6 +1478,8 @@ static void pager_draw(Pager *p, const char *prompt)
     free(frame.data);
 }
 
+static void pager_fit(Pager *p, int with_tabs);
+
 /* Waits for a key press and returns a character or a KEY_* code. */
 static int pager_read_key(void)
 {
@@ -1359,7 +1495,17 @@ static int pager_read_key(void)
         if (rec.EventType != KEY_EVENT || !rec.Event.KeyEvent.bKeyDown) {
             continue;
         }
-        switch (rec.Event.KeyEvent.wVirtualKeyCode) {
+        DWORD state = rec.Event.KeyEvent.dwControlKeyState;
+        WORD vk = rec.Event.KeyEvent.wVirtualKeyCode;
+        int alt = (state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+        int ctrl = (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+        if (alt && !ctrl && vk >= '1' && vk <= '9') {  /* not AltGr */
+            return KEY_ALT_1 + (vk - '1');
+        }
+        if (vk == VK_TAB) {
+            return (state & SHIFT_PRESSED) ? KEY_BACKTAB : '\t';
+        }
+        switch (vk) {
         case VK_UP:    return KEY_UP;
         case VK_DOWN:  return KEY_DOWN;
         case VK_PRIOR: return KEY_PGUP;
@@ -1407,9 +1553,7 @@ static int pager_read_line(Pager *p, char prefix, char *out, size_t out_size)
             continue;
         }
         if (key == KEY_RESIZE) {
-            pager_window_size(&p->width, &p->height);
-            pager_wrap(p);
-            pager_set_top(p, (long long)p->top);
+            pager_fit(p, p->bar);
             continue;
         }
         if (key >= 32 && key < 0x10000) {
@@ -1426,27 +1570,98 @@ static int pager_read_line(Pager *p, char prefix, char *out, size_t out_size)
 }
 
 /*
- * Searches for p->pattern starting from the row after (or before) the top
- * row, and moves the first match to the top of the screen.
+ * Wraps the text of p for the current window size, if not done yet or if
+ * the window (or the tab bar) changed, keeping the same top line.
  */
-static void pager_search(Pager *p, int backward)
+static void pager_fit(Pager *p, int with_tabs)
 {
-    if (p->pattern[0] == '\0') {
-        snprintf(p->message, sizeof(p->message), "No previous search pattern");
+    int width, height;
+    pager_window_size(&width, &height);
+    int bar = (with_tabs && tab_count > 1) ? 1 : 0;
+    if (p->rows != NULL && width == p->width && height == p->height && bar == p->bar) {
         return;
     }
-    int icase = pattern_ignores_case(p->pattern);
+    size_t line = p->rows != NULL && p->row_count ? p->rows[p->top].line : 0;
+    p->width = width;
+    p->height = height;
+    p->bar = bar;
+    if (pager_wrap(p) != 0) {
+        p->row_count = 0;
+    }
+    pager_set_top(p, (long long)pager_row_of_line(p, line));
+}
+
+/*
+ * Searches p for search_pattern from row `from` (included) in the given
+ * direction. Returns the row of the first match, or -1.
+ */
+static long long pager_find_row(const Pager *p, long long from, int backward)
+{
+    int icase = pattern_ignores_case(search_pattern);
     char plain[4096];
-    long long r = (long long)p->top + (backward ? -1 : 1);
-    while (r >= 0 && r < (long long)p->row_count) {
+    for (long long r = from; r >= 0 && r < (long long)p->row_count; r += backward ? -1 : 1) {
         size_t n = pager_row_plain(p, (size_t)r, plain, sizeof(plain));
-        if (find_in(plain, n, p->pattern, 0, icase) >= 0) {
-            p->top = (size_t)r;  /* the match goes on the first screen line */
-            return;
+        if (find_in(plain, n, search_pattern, 0, icase) >= 0) {
+            return r;
         }
-        r += backward ? -1 : 1;
+    }
+    return -1;
+}
+
+/*
+ * Searches for search_pattern starting from the row after (or before) the
+ * top row, and moves the first match to the top of the screen. Returns 1 if
+ * found, 0 if not (p->message then says why).
+ */
+static int pager_search(Pager *p, int backward)
+{
+    if (search_pattern[0] == '\0') {
+        snprintf(p->message, sizeof(p->message), "No previous search pattern");
+        return 0;
+    }
+    long long r = pager_find_row(p, (long long)p->top + (backward ? -1 : 1), backward);
+    if (r >= 0) {
+        p->top = (size_t)r;  /* the match goes on the first screen line */
+        return 1;
     }
     snprintf(p->message, sizeof(p->message), "Pattern not found");
+    return 0;
+}
+
+/*
+ * Called when a search found nothing more in the current tab: asks whether
+ * to search the other files and, if so, opens the next file (in the search
+ * direction, wrapping around) that contains the pattern, at its first
+ * (or, searching backward, last) match. Returns the tab now selected.
+ */
+static Pager *pager_search_other_files(Pager *p, int backward)
+{
+    p->message[0] = '\0'; /* drop the "Pattern not found" of this tab */
+    pager_draw(p, "Pattern not found in this file. Search the other files? (y/n)");
+    int key;
+    do {
+        key = pager_read_key();
+    } while (key == KEY_RESIZE);
+    if (key != 'y' && key != 'Y') {
+        snprintf(p->message, sizeof(p->message), "Pattern not found");
+        return p;
+    }
+    for (int k = 1; k < tab_count; k++) {
+        int i = backward ? (tab_current - k + tab_count) % tab_count
+                         : (tab_current + k) % tab_count;
+        Pager *t = &tabs[i];
+        pager_fit(t, 1);
+        long long r = backward ? pager_find_row(t, (long long)t->row_count - 1, 1)
+                               : pager_find_row(t, 0, 0);
+        if (r >= 0) {
+            tab_current = i;
+            t->top = (size_t)r;
+            t->message[0] = '\0';
+            return t;
+        }
+    }
+    snprintf(p->message, sizeof(p->message), "Pattern not found in any file");
+    return p;
 }
 
 static const char pager_help_text[] =
@@ -1476,6 +1691,18 @@ static const char pager_help_text[] =
 "\n"
 "  The search ignores case when the pattern has no uppercase letters.\n"
 "  An empty pattern repeats the previous search. Matches are highlighted.\n"
+"  With several files, when there are no more matches in the current file\n"
+"  the pager asks whether to search the other files (y/n).\n"
+"\n"
+"  FILES (when several files are open, one tab per file)\n"
+"\n"
+"  Tab  :n                        Go to the next file.\n"
+"  Shift+Tab  :p                  Go to the previous file.\n"
+"  Alt+1 ... Alt+9                Go to file N of the tab bar.\n"
+"  :x                             Go to the first file.\n"
+"  x  :d                          Close the current file (the last one: exit).\n"
+"\n"
+"  Each file keeps its own position; the search pattern is shared.\n"
 "\n"
 "  OTHER\n"
 "\n"
@@ -1484,18 +1711,52 @@ static const char pager_help_text[] =
 "  r  ^R  ^L                      Repaint the screen.\n"
 "  q  Q                           Exit (from this help: back to the text).\n";
 
-static void pager_run(Pager *p);
+/* Selects tab i (wrapping around) and returns it, fitted to the window. */
+static Pager *pager_select(int i)
+{
+    tab_current = ((i % tab_count) + tab_count) % tab_count;
+    Pager *t = &tabs[tab_current];
+    pager_fit(t, 1);
+    return t;
+}
 
 /*
- * Main loop of one pager screen (the text, or the help shown over it).
+ * Closes the current tab. Returns the tab now selected, or NULL when the
+ * last file was closed.
  */
-static void pager_run(Pager *p)
+static Pager *pager_close_current(void)
 {
-    pager_window_size(&p->width, &p->height);
-    if (pager_wrap(p) != 0) {
-        return;
+    if (tab_count <= 1) {
+        return NULL;
     }
-    p->top = 0;
+    free(tabs[tab_current].rows);
+    memmove(&tabs[tab_current], &tabs[tab_current + 1],
+            (size_t)(tab_count - tab_current - 1) * sizeof(*tabs));
+    tab_count--;
+    if (tab_current >= tab_count) {
+        tab_current = tab_count - 1;
+    }
+    Pager *t = pager_select(tab_current);
+    if (tab_count == 1) {
+        snprintf(t->message, sizeof(t->message), "File closed: one file left");
+    } else {
+        snprintf(t->message, sizeof(t->message), "File closed: %d files left", tab_count);
+    }
+    return t;
+}
+
+/*
+ * Main loop of the pager. With with_tabs, it shows the open files (tabs[])
+ * starting from tabs[tab_current]; otherwise it shows the single text p
+ * (used for the help screen, shown over the files).
+ */
+static void pager_run(Pager *p, int with_tabs)
+{
+    if (with_tabs) {
+        p = pager_select(tab_current);
+    } else {
+        pager_fit(p, 0);
+    }
 
     long count = 0;      /* numeric prefix being typed, 0 = none */
     for (;;) {
@@ -1521,9 +1782,53 @@ static void pager_run(Pager *p)
         size_t page = pager_page(p);
         size_t half = page / 2 ? page / 2 : 1;
 
+        int multi = with_tabs && tab_count > 1;
+
         switch (key) {
         case 'q': case 'Q':
             return;
+
+        case '\t':
+            if (multi) {
+                p = pager_select(tab_current + 1);
+            }
+            break;
+
+        case KEY_BACKTAB:
+            if (multi) {
+                p = pager_select(tab_current - 1);
+            }
+            break;
+
+        case ':': {                     /* less-style file commands */
+            if (!with_tabs) {
+                break;
+            }
+            pager_draw(p, ":");
+            int sub = pager_read_key();
+            if (sub == 'n' && multi) {
+                p = pager_select(tab_current + 1);
+            } else if (sub == 'p' && multi) {
+                p = pager_select(tab_current - 1);
+            } else if (sub == 'x' && multi) {
+                p = pager_select(0);
+            } else if (sub == 'd') {
+                p = pager_close_current();
+                if (p == NULL) {
+                    return;
+                }
+            }
+            break;
+        }
+
+        case 'x':
+            if (with_tabs) {
+                p = pager_close_current();
+                if (p == NULL) {
+                    return;         /* the last file was closed */
+                }
+            }
+            break;
 
         case 'j': case 'e': case '\r': case '\n': case 14 /* ^N */: case 5 /* ^E */:
         case KEY_DOWN:
@@ -1564,25 +1869,26 @@ static void pager_run(Pager *p)
             pager_set_top(p, (long long)(p->row_count * (size_t)(n > 100 ? 100 : n) / 100));
             break;
 
-        case '/': case '?': {
-            char pattern[sizeof(p->pattern)];
-            if (pager_read_line(p, (char)key, pattern, sizeof(pattern))) {
-                if (pattern[0] != '\0') {
-                    memcpy(p->pattern, pattern, sizeof(pattern));
+        case '/': case '?': case 'n': case 'N': {
+            int backward;
+            if (key == '/' || key == '?') {
+                char pattern[sizeof(search_pattern)];
+                if (!pager_read_line(p, (char)key, pattern, sizeof(pattern))) {
+                    break;
                 }
-                p->search_backward = (key == '?');
-                pager_search(p, p->search_backward);
+                if (pattern[0] != '\0') {
+                    memcpy(search_pattern, pattern, sizeof(pattern));
+                }
+                search_backward = (key == '?');
+                backward = search_backward;
+            } else {
+                backward = (key == 'n') ? search_backward : !search_backward;
+            }
+            if (!pager_search(p, backward) && multi && search_pattern[0] != '\0') {
+                p = pager_search_other_files(p, backward);
             }
             break;
         }
-
-        case 'n':
-            pager_search(p, p->search_backward);
-            break;
-
-        case 'N':
-            pager_search(p, !p->search_backward);
-            break;
 
         case 'h': case 'H': {
             Pager help;
@@ -1590,11 +1896,9 @@ static void pager_run(Pager *p)
             help.text = pager_help_text;
             help.text_len = sizeof(pager_help_text) - 1;
             help.title = "HELP -- press q when done";
-            pager_run(&help);
+            pager_run(&help, 0);
             free(help.rows);
-            pager_window_size(&p->width, &p->height);
-            pager_wrap(p);
-            pager_set_top(p, (long long)p->top);
+            pager_fit(p, with_tabs);
             break;
         }
 
@@ -1606,25 +1910,28 @@ static void pager_run(Pager *p)
             break;
         }
 
-        case KEY_RESIZE: case 'r': case 18 /* ^R */: case 12 /* ^L */: {
-            size_t line = p->row_count ? p->rows[p->top].line : 0;
-            pager_window_size(&p->width, &p->height);
-            pager_wrap(p);
-            pager_set_top(p, (long long)pager_row_of_line(p, line));
+        case KEY_RESIZE: case 'r': case 18 /* ^R */: case 12 /* ^L */:
+            pager_fit(p, with_tabs);
             break;
-        }
 
         default:
-            break;
+            if (multi && key >= KEY_ALT_1 && key <= KEY_ALT_9) {
+                if (key - KEY_ALT_1 < tab_count) {
+                    p = pager_select(key - KEY_ALT_1);
+                } else {
+                    snprintf(p->message, sizeof(p->message),
+                             "There is no file %d (%d files open)", key - KEY_ALT_1 + 1, tab_count);
+                }
+            }
         }
     }
 }
 
 /*
- * Shows the captured text in the pager. Returns 1 if the pager ran, 0 if it
- * could not start (the caller then prints the text as usual).
+ * Shows the captured files in the pager, one tab per file. Returns 1 if the
+ * pager ran, 0 if it could not start (the caller then prints the text).
  */
-static int pager_show(const char *text, size_t len, const char *title)
+static int pager_show(const PagerDoc *files, int count)
 {
     pager_out = GetStdHandle(STD_OUTPUT_HANDLE);
     pager_in = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE,
@@ -1643,13 +1950,25 @@ static int pager_show(const char *text, size_t len, const char *title)
     SetConsoleMode(pager_in, ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS);
     fputs("\x1b[?1049h", stdout); /* switch to the alternate screen */
 
-    Pager p;
-    memset(&p, 0, sizeof(p));
-    p.text = text;
-    p.text_len = len;
-    p.title = title;
-    pager_run(&p);
-    free(p.rows);
+    tabs = calloc((size_t)count, sizeof(*tabs));
+    if (tabs == NULL) {
+        fputs("\x1b[?1049l", stdout);
+        SetConsoleMode(pager_in, in_mode);
+        CloseHandle(pager_in);
+        return 0;
+    }
+    for (int i = 0; i < count; i++) {
+        tabs[i].text = files[i].text != NULL ? files[i].text : "";
+        tabs[i].text_len = files[i].len;
+        tabs[i].title = files[i].title;
+    }
+    tab_count = count;
+    tab_current = 0;
+    pager_run(&tabs[0], 1);
+    for (int i = 0; i < tab_count; i++) {
+        free(tabs[i].rows);
+    }
+    free(tabs);
 
     fputs("\x1b[0m\x1b[?25h\x1b[?1049l", stdout); /* restore the screen */
     fflush(stdout);
@@ -1672,9 +1991,9 @@ static int pager_available(void)
     return 0; /* the pager is implemented for the Windows console only */
 }
 
-static int pager_show(const char *text, size_t len, const char *title)
+static int pager_show(const PagerDoc *files, int count)
 {
-    (void)text; (void)len; (void)title;
+    (void)files; (void)count;
     return 0;
 }
 
@@ -1813,16 +2132,12 @@ int main(int argc, char *argv[])
     capturing = use_pager;
 
     int exit_code = EXIT_OK;
-    int printed = 0; /* files printed, after wildcard expansion */
     for (int f = 0; f < file_count; f++) {
         int result;
         if (EXPAND_WILDCARDS && strcmp(files[f], "-") != 0 && has_wildcard(files[f])) {
-            result = print_pattern(files[f], colored, &printed);
+            result = print_pattern(files[f], colored);
         } else {
             result = print_file(files[f], colored);
-            if (result != EXIT_OPEN_ERROR) {
-                printed++;
-            }
         }
         if (result > exit_code) {
             exit_code = result;
@@ -1831,18 +2146,19 @@ int main(int argc, char *argv[])
 
     if (use_pager) {
         capturing = 0;
-        char title[300];
-        if (file_count == 1 && !(EXPAND_WILDCARDS && has_wildcard(files[0]))) {
-            snprintf(title, sizeof(title), "%s",
-                     strcmp(files[0], "-") == 0 ? "(standard input)" : files[0]);
-        } else {
-            snprintf(title, sizeof(title), "%d files", printed);
+        /* One tab per file; if the pager cannot start, print the files. */
+        if (doc_count > 0 && !pager_show(docs, doc_count)) {
+            for (int d = 0; d < doc_count; d++) {
+                if (docs[d].text != NULL) {
+                    fwrite(docs[d].text, 1, docs[d].len, stdout);
+                }
+            }
         }
-        const char *text = capture.data != NULL ? capture.data : "";
-        if (!pager_show(text, capture.len, title)) {
-            fwrite(text, 1, capture.len, stdout); /* pager unavailable */
+        for (int d = 0; d < doc_count; d++) {
+            free(docs[d].title);
+            free(docs[d].text);
         }
-        free(capture.data);
+        free(docs);
     }
 
     free(files);
