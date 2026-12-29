@@ -4,11 +4,12 @@
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
 
-Current version: **1.0.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ## Features
 
 - Prints one or more text files to standard output, each preceded by a header line with its path; `-` reads standard input.
+- Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches.
 - Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
 - Syntax highlighting for `.c` and `.cpp` files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
@@ -50,6 +51,7 @@ cat [OPTION]... FILE...
 | `-A`, `--show-all` | equivalent to `-ET` |
 | `-b`, `--number-nonblank` | number non-empty output lines; overrides `-n` |
 | `-E`, `--show-ends` | display `$` at the end of each line |
+| `-l`, `--less` | view the output in an interactive pager, like `less` (see [Pager](#pager)) |
 | `-n`, `--number` | number all output lines |
 | `-q`, `--no-header` | do not print the header line before each file |
 | `-s`, `--squeeze-blank` | collapse repeated empty lines into one |
@@ -68,6 +70,7 @@ Examples:
 cat main.c                         show main.c with syntax highlighting
 cat -n main.c utils.c utils.h      show three files with line numbers
 cat -qs notes.txt                  no header, no repeated blank lines
+cat -l -n main.c utils.c           browse two files in the pager, with line numbers
 cat -A script.c                    show tabs as ^I and line ends as $
 cat --color=never x.c > out.txt    save x.c without color codes
 type log.txt | cat -n -            number the lines of standard input
@@ -82,6 +85,38 @@ With several files, each one is preceded by its header and separated from the pr
 --- Contents of "utils.c" ---
 ...
 ```
+
+## Pager
+
+With `-l` (`--less`) the program does not scroll the text past you: it shows it in a full-screen viewer that works like the Unix `less` command, and waits for your keys. All the other options still apply (colors, `-n`, `-s`, headers, several files).
+
+The pager uses the console's alternate screen, so when you quit with `q` the console looks exactly as before. Long lines are wrapped to the window width, and the window can be resized while the pager is open.
+
+Commands marked with \* accept a number typed before them, `N` (for example `50g` goes to line 50, `5j` moves down 5 lines):
+
+| Keys | Action |
+|------|--------|
+| `j` `e` `Down` `Enter` `Ctrl+N` `Ctrl+E` | \* forward one line (or N lines) |
+| `k` `y` `Up` `Ctrl+P` `Ctrl+Y` `Ctrl+K` | \* backward one line (or N lines) |
+| `f` `Space` `PgDn` `Ctrl+F` `Ctrl+V` | \* forward one window (or N lines) |
+| `b` `PgUp` `Ctrl+B` | \* backward one window (or N lines) |
+| `d` `Ctrl+D` / `u` `Ctrl+U` | forward / backward half a window |
+| `g` `<` `Home` | \* first line (or line N) |
+| `G` `>` `End` | \* last line (or line N) |
+| `p` `%` | \* beginning (or N percent into the text) |
+| `/pattern` | search forward |
+| `?pattern` | search backward |
+| `n` / `N` | repeat the last search / in the opposite direction |
+| `=` `Ctrl+G` | show the current position |
+| `r` `Ctrl+R` `Ctrl+L` | repaint the screen |
+| `h` `H` | show the list of commands |
+| `q` `Q` | quit |
+
+Searches look for plain text (not regular expressions) and ignore case when the pattern has no uppercase letters, like `less -i`. Matches are highlighted in reverse video; the line with the match is moved to the top of the screen. In the search prompt, `Backspace` deletes, `Esc` cancels and `Enter` with an empty pattern repeats the previous search.
+
+The status line at the bottom shows the file name, the visible lines, the position in percent and `(END)` at the end of the text. Line numbers in the pager count the output lines, headers included.
+
+When the output is not a console (redirected to a file or a pipe), `-l` is ignored and the text is printed as usual, as `less` does. Standard input can be paged too: `type log.txt | cat -l -` reads the text from the pipe and the keys from the keyboard.
 
 ### Exit codes
 
@@ -130,7 +165,7 @@ To publish a new release:
 1. update `WINCAT_VERSION` in `src/wincat.c`;
 2. add a section to `CHANGELOG.md`;
 3. run `make rebuild` and commit the source together with the new `bin/cat.exe`;
-4. tag the commit: `git tag -a v1.1.0 -m "wincat 1.1.0"`.
+4. tag the commit: `git tag -a v1.2.0 -m "wincat 1.2.0"`.
 
 ## Syntax highlighting
 

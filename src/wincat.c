@@ -27,6 +27,8 @@
  *     theme (256-color ANSI approximation). Languages are listed in the
  *     languages[] table (extension -> colorize function), so new ones can be
  *     added by appending entries.
+ *   - All file output goes through out_write(); with -l it is captured in
+ *     memory and shown by a built-in pager modeled on Unix "less".
  *   - On Windows the program turns on ENABLE_VIRTUAL_TERMINAL_PROCESSING so
  *     that both PowerShell and cmd interpret the ANSI color codes.
  *   - The executable is self-contained: no external files are needed.
@@ -36,6 +38,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <stdarg.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -51,7 +54,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.0.0"
+#define WINCAT_VERSION  "1.1.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -73,8 +76,9 @@ static struct {
     int show_ends;       /* -E: print '$' at the end of each line */
     int show_tabs;       /* -T: print TAB characters as "^I" */
     int no_header;       /* -q: no "--- Contents of ..." header */
+    int pager;           /* -l: show the output in the interactive pager */
     enum ColorMode color;
-} opt = { 0, 0, 0, 0, 0, 0, COLOR_AUTO };
+} opt = { 0, 0, 0, 0, 0, 0, 0, COLOR_AUTO };
 
 /*
  * Prints the full help text (Unix style) to standard output.
@@ -93,6 +97,7 @@ static void print_help(void)
 "  -A, --show-all           equivalent to -ET\n"
 "  -b, --number-nonblank    number nonempty output lines, overrides -n\n"
 "  -E, --show-ends          display $ at end of each line\n"
+"  -l, --less               view the output in an interactive pager, like less\n"
 "  -n, --number             number all output lines\n"
 "  -q, --no-header          do not print the header line before each file\n"
 "  -s, --squeeze-blank      suppress repeated empty output lines\n"
@@ -108,9 +113,16 @@ static void print_help(void)
 "With --color=auto, colors are used only when the output is a Windows\n"
 "console (PowerShell or cmd); output to a file or a pipe is plain text.\n"
 "\n"
+"Pager (-l): scroll with j/k or the arrow keys (one line), Space/b or\n"
+"PgDn/PgUp (one window), g/G (first/last line); search with /pattern\n"
+"(forward) or ?pattern (backward), then n/N for the next/previous match;\n"
+"h shows all the pager commands, q quits. When the output is not a\n"
+"console, -l is ignored.\n"
+"\n"
 "Examples:\n"
 "  " PROGRAM_NAME " main.c            show main.c with syntax highlighting\n"
 "  " PROGRAM_NAME " -n a.c b.h        show a.c and b.h with line numbers\n"
+"  " PROGRAM_NAME " -l -n main.c      browse main.c with line numbers\n"
 "  " PROGRAM_NAME " -qs notes.txt     show notes.txt without header and\n"
 "                        without repeated empty lines\n"
 "  " PROGRAM_NAME " --color=never x.c > out.txt\n"
@@ -219,25 +231,95 @@ static int colors_enabled(enum ColorMode mode)
     return enable_console_ansi();
 }
 
+/* Growable byte buffer (used for the pager capture and screen frames). */
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} Buffer;
+
+static void buf_write(Buffer *b, const char *s, size_t n)
+{
+    if (b->len + n > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        while (cap < b->len + n) {
+            cap *= 2;
+        }
+        char *data = realloc(b->data, cap);
+        if (data == NULL) {
+            return; /* out of memory: drop the output */
+        }
+        b->data = data;
+        b->cap = cap;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+}
+
+static void buf_printf(Buffer *b, const char *format, ...)
+{
+    char tmp[512];
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(tmp, sizeof(tmp), format, args);
+    va_end(args);
+    if (n > 0) {
+        buf_write(b, tmp, (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1);
+    }
+}
+
 /*
- * Writes n bytes of file content to standard output. With -T, TAB
+ * Destination of the printed files: standard output, or, in pager mode, a
+ * memory buffer that the pager shows once all files have been read.
+ */
+static Buffer capture;
+static int capturing = 0;
+
+static void out_write(const char *s, size_t n)
+{
+    if (capturing) {
+        buf_write(&capture, s, n);
+    } else {
+        fwrite(s, 1, n, stdout);
+    }
+}
+
+static void out_char(char c)
+{
+    out_write(&c, 1);
+}
+
+static void out_printf(const char *format, ...)
+{
+    char tmp[512];
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(tmp, sizeof(tmp), format, args);
+    va_end(args);
+    if (n > 0) {
+        out_write(tmp, (size_t)n < sizeof(tmp) ? (size_t)n : sizeof(tmp) - 1);
+    }
+}
+
+/*
+ * Writes n bytes of file content to the output. With -T, TAB
  * characters are written as "^I". All file content goes through here.
  */
 static void emit(const char *s, size_t n)
 {
     if (!opt.show_tabs) {
-        fwrite(s, 1, n, stdout);
+        out_write(s, n);
         return;
     }
     size_t start = 0;
     for (size_t i = 0; i < n; i++) {
         if (s[i] == '\t') {
-            fwrite(s + start, 1, i - start, stdout);
-            fputs("^I", stdout);
+            out_write(s + start, i - start);
+            out_write("^I", 2);
             start = i + 1;
         }
     }
-    fwrite(s + start, 1, n - start, stdout);
+    out_write(s + start, n - start);
 }
 
 /*
@@ -250,11 +332,11 @@ static void print_token(int colored, int color, const char *token, size_t len)
         return;
     }
     if (colored) {
-        printf("\x1b[38;5;%dm", color);
+        out_printf("\x1b[38;5;%dm", color);
     }
     emit(token, len);
     if (colored) {
-        fputs("\x1b[0m", stdout);
+        out_write("\x1b[0m", 4);
     }
 }
 
@@ -647,7 +729,7 @@ static void print_stream(FILE *in, const struct Language *lang, int colored)
 
             int numbered = opt.number_nonblank ? !blank : opt.number;
             if (numbered) {
-                printf("%6lu\t", ++line_number);
+                out_printf("%6lu\t", ++line_number);
             }
         }
 
@@ -659,9 +741,9 @@ static void print_stream(FILE *in, const struct Language *lang, int colored)
 
         if (has_newline) {
             if (opt.show_ends) {
-                putchar('$');
+                out_char('$');
             }
-            fwrite(buf + content, 1, len - content, stdout);
+            out_write(buf + content, len - content);
         }
         output_at_line_start = has_newline;
     }
@@ -686,14 +768,14 @@ static int print_file(const char *file_path, int colored)
     if (!opt.no_header) {
         /* Finish a last line without terminator before the next header. */
         if (!output_at_line_start) {
-            putchar('\n');
+            out_char('\n');
             output_at_line_start = 1;
         }
         static int headers_printed = 0;
         if (headers_printed++ > 0) {
-            putchar('\n');
+            out_char('\n');
         }
-        printf("--- Contents of \"%s\" ---\n", display_name);
+        out_printf("--- Contents of \"%s\" ---\n", display_name);
     }
 
     const struct Language *lang = (colored && !is_stdin) ? find_language(file_path) : NULL;
@@ -713,6 +795,740 @@ static int print_file(const char *file_path, int colored)
     }
     return result;
 }
+
+/* ------------------------------------------------------------------------
+ * Pager (-l, --less)
+ *
+ * In pager mode the whole output (headers, line numbers, colors) is first
+ * captured in memory (see out_write), then shown by an interactive viewer
+ * modeled on the Unix "less" command:
+ *   - it runs on the console's alternate screen, so the original screen is
+ *     restored when the pager exits;
+ *   - long lines are wrapped to the window width; the window can be resized;
+ *   - keys follow less: j/k, Space/b, d/u, g/G, /pattern, ?pattern, n/N,
+ *     numeric prefixes, h for help, q to quit (see pager_help_text).
+ *
+ * The pager is available on Windows only. When standard output is not a
+ * console (redirected to a file or a pipe), -l is ignored and the text is
+ * printed as usual, like less does.
+ * ---------------------------------------------------------------------- */
+
+#ifdef _WIN32
+
+/* Key codes returned by pager_read_key() for non-character keys. */
+enum {
+    KEY_UP = 0x10000, KEY_DOWN, KEY_PGUP, KEY_PGDN, KEY_HOME, KEY_END,
+    KEY_RESIZE, KEY_NONE
+};
+
+/* One screen row: a slice of a captured line, wrapped to the window width. */
+typedef struct {
+    size_t start;     /* offset of the row in the text */
+    size_t len;       /* length in bytes, escape codes included */
+    size_t line;      /* index of the logical line it belongs to */
+    char sgr[24];     /* color active at the row start (for wrapped rows) */
+} PagerRow;
+
+typedef struct {
+    const char *text;   /* captured text */
+    size_t text_len;
+    const char *title;  /* shown in the status line */
+    PagerRow *rows;
+    size_t row_count;
+    size_t line_count;  /* logical lines */
+    int width;          /* window size, status line included in height */
+    int height;
+    size_t top;         /* index of the first row on screen */
+    char pattern[256];  /* last search pattern ("" = none) */
+    int search_backward;/* direction of the last search */
+    char message[160];  /* one-shot message for the status line */
+} Pager;
+
+static HANDLE pager_in;   /* console input (CONIN$) */
+static HANDLE pager_out;  /* console output */
+
+/* Gets the size of the visible console window. */
+static void pager_window_size(int *width, int *height)
+{
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (GetConsoleScreenBufferInfo(pager_out, &info)) {
+        *width = info.srWindow.Right - info.srWindow.Left + 1;
+        *height = info.srWindow.Bottom - info.srWindow.Top + 1;
+    } else {
+        *width = 80;
+        *height = 25;
+    }
+    if (*width < 10) {
+        *width = 10;
+    }
+    if (*height < 2) {
+        *height = 2;
+    }
+}
+
+/* Returns the length of the ANSI escape sequence at s (0 if none). */
+static size_t escape_length(const char *s, size_t n)
+{
+    if (n < 2 || s[0] != '\x1b' || s[1] != '[') {
+        return 0;
+    }
+    for (size_t i = 2; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x40 && c <= 0x7e) {
+            return i + 1;
+        }
+    }
+    return n;
+}
+
+/* Display width of the byte c at column col (UTF-8 continuation bytes = 0). */
+static int char_width(unsigned char c, int col)
+{
+    if (c == '\t') {
+        return 8 - col % 8;
+    }
+    if ((c & 0xC0) == 0x80) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Appends a row to the pager's row table. Returns 0 on success. */
+static int pager_add_row(Pager *p, size_t *cap, size_t start, size_t len,
+                         size_t line, const char *sgr)
+{
+    if (p->row_count == *cap) {
+        size_t new_cap = *cap ? *cap * 2 : 1024;
+        PagerRow *rows = realloc(p->rows, new_cap * sizeof(*rows));
+        if (rows == NULL) {
+            return -1;
+        }
+        p->rows = rows;
+        *cap = new_cap;
+    }
+    PagerRow *r = &p->rows[p->row_count++];
+    r->start = start;
+    r->len = len;
+    r->line = line;
+    snprintf(r->sgr, sizeof(r->sgr), "%s", sgr);
+    return 0;
+}
+
+/*
+ * Splits the text into screen rows of at most p->width columns. The color
+ * active where a line is wrapped is remembered, so the continuation row
+ * starts with the same color. Returns 0 on success.
+ */
+static int pager_wrap(Pager *p)
+{
+    size_t cap = 0;
+    p->row_count = 0;
+    p->line_count = 0;
+
+    size_t pos = 0;
+    while (pos < p->text_len || p->line_count == 0) {
+        /* Find the end of this logical line. */
+        size_t end = pos;
+        while (end < p->text_len && p->text[end] != '\n') {
+            end++;
+        }
+        size_t content_end = end;
+        if (content_end > pos && p->text[content_end - 1] == '\r') {
+            content_end--;
+        }
+
+        char sgr[24] = "";
+        char row_sgr[24] = "";
+        size_t row_start = pos;
+        int col = 0;
+        size_t i = pos;
+        while (i < content_end) {
+            size_t esc = escape_length(p->text + i, content_end - i);
+            if (esc > 0) {
+                if (p->text[i + esc - 1] == 'm') {
+                    if (esc <= 4) {   /* ESC[m or ESC[0m: reset */
+                        sgr[0] = '\0';
+                    } else if (esc < sizeof(sgr)) {
+                        memcpy(sgr, p->text + i, esc);
+                        sgr[esc] = '\0';
+                    }
+                }
+                i += esc;
+                continue;
+            }
+            int w = char_width((unsigned char)p->text[i], col);
+            if (col > 0 && col + w > p->width) {
+                if (pager_add_row(p, &cap, row_start, i - row_start, p->line_count, row_sgr) != 0) {
+                    return -1;
+                }
+                row_start = i;
+                memcpy(row_sgr, sgr, sizeof(sgr));
+                col = 0;
+                w = char_width((unsigned char)p->text[i], col);
+            }
+            col += w;
+            i++;
+        }
+        if (pager_add_row(p, &cap, row_start, content_end - row_start, p->line_count, row_sgr) != 0) {
+            return -1;
+        }
+        p->line_count++;
+
+        if (end >= p->text_len) {
+            break;
+        }
+        pos = end + 1;
+        if (pos >= p->text_len) {
+            break; /* text ends with a newline: no extra empty line */
+        }
+    }
+    return 0;
+}
+
+/* Number of text rows on screen (the last screen line is the status line). */
+static size_t pager_page(const Pager *p)
+{
+    return (size_t)(p->height - 1);
+}
+
+/* Largest valid value of p->top. */
+static size_t pager_max_top(const Pager *p)
+{
+    size_t page = pager_page(p);
+    return p->row_count > page ? p->row_count - page : 0;
+}
+
+static void pager_set_top(Pager *p, long long top)
+{
+    long long max = (long long)pager_max_top(p);
+    if (top > max) {
+        top = max;
+    }
+    if (top < 0) {
+        top = 0;
+    }
+    p->top = (size_t)top;
+}
+
+/* Index of the first row of logical line `line` (0-based). */
+static size_t pager_row_of_line(const Pager *p, size_t line)
+{
+    for (size_t r = 0; r < p->row_count; r++) {
+        if (p->rows[r].line >= line) {
+            return r;
+        }
+    }
+    return p->row_count ? p->row_count - 1 : 0;
+}
+
+/*
+ * Copies the visible characters of a row (escape codes removed) into plain,
+ * at most plain_size - 1 bytes. Returns the number of bytes copied.
+ */
+static size_t pager_row_plain(const Pager *p, size_t r, char *plain, size_t plain_size)
+{
+    const PagerRow *row = &p->rows[r];
+    const char *s = p->text + row->start;
+    size_t n = 0;
+    for (size_t i = 0; i < row->len && n + 1 < plain_size; ) {
+        size_t esc = escape_length(s + i, row->len - i);
+        if (esc > 0) {
+            i += esc;
+            continue;
+        }
+        plain[n++] = s[i++];
+    }
+    plain[n] = '\0';
+    return n;
+}
+
+/* Searches are case-insensitive when the pattern has no uppercase letter. */
+static int pattern_ignores_case(const char *pattern)
+{
+    for (const char *c = pattern; *c; c++) {
+        if (isupper((unsigned char)*c)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Returns the offset of pattern in s at or after `from`, or -1. */
+static long find_in(const char *s, size_t n, const char *pattern, size_t from, int icase)
+{
+    size_t m = strlen(pattern);
+    if (m == 0 || m > n) {
+        return -1;
+    }
+    for (size_t i = from; i + m <= n; i++) {
+        size_t k = 0;
+        while (k < m) {
+            unsigned char a = (unsigned char)s[i + k];
+            unsigned char b = (unsigned char)pattern[k];
+            if (icase) {
+                a = (unsigned char)tolower(a);
+                b = (unsigned char)tolower(b);
+            }
+            if (a != b) {
+                break;
+            }
+            k++;
+        }
+        if (k == m) {
+            return (long)i;
+        }
+    }
+    return -1;
+}
+
+/*
+ * Draws one row: tabs are expanded to spaces and matches of the current
+ * search pattern are shown in reverse video.
+ */
+static void pager_draw_row(const Pager *p, Buffer *frame, size_t r)
+{
+    const PagerRow *row = &p->rows[r];
+    const char *s = p->text + row->start;
+
+    /* Find the matches in the visible text of the row. */
+    char plain[4096];
+    size_t plain_len = pager_row_plain(p, r, plain, sizeof(plain));
+    unsigned char in_match[4096];
+    memset(in_match, 0, plain_len);
+    if (p->pattern[0] != '\0') {
+        int icase = pattern_ignores_case(p->pattern);
+        size_t m = strlen(p->pattern);
+        long at = find_in(plain, plain_len, p->pattern, 0, icase);
+        while (at >= 0) {
+            memset(in_match + at, 1, m);
+            at = find_in(plain, plain_len, p->pattern, (size_t)at + m, icase);
+        }
+    }
+
+    buf_write(frame, row->sgr, strlen(row->sgr));
+    int col = 0;
+    int reverse = 0;
+    size_t v = 0; /* index into plain */
+    for (size_t i = 0; i < row->len; ) {
+        size_t esc = escape_length(s + i, row->len - i);
+        if (esc > 0) {
+            buf_write(frame, s + i, esc);
+            if (reverse) {
+                buf_write(frame, "\x1b[7m", 4); /* a color reset clears it */
+            }
+            i += esc;
+            continue;
+        }
+        int want = (v < plain_len) && in_match[v];
+        if (want != reverse) {
+            buf_write(frame, want ? "\x1b[7m" : "\x1b[27m", want ? 4 : 5);
+            reverse = want;
+        }
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\t') {
+            int w = char_width(c, col);
+            buf_write(frame, "        ", (size_t)w);
+            col += w;
+        } else {
+            buf_write(frame, s + i, 1);
+            col += char_width(c, col);
+        }
+        i++;
+        v++;
+    }
+    buf_write(frame, "\x1b[0m", 4);
+}
+
+/* Redraws the whole screen, ending with the status line. */
+static void pager_draw(Pager *p, const char *prompt)
+{
+    Buffer frame = { NULL, 0, 0 };
+    buf_write(&frame, "\x1b[?25l", 6); /* hide the cursor while drawing */
+
+    size_t page = pager_page(p);
+    for (size_t y = 0; y < page; y++) {
+        buf_printf(&frame, "\x1b[%u;1H\x1b[0m\x1b[2K", (unsigned)(y + 1));
+        size_t r = p->top + y;
+        if (r < p->row_count) {
+            pager_draw_row(p, &frame, r);
+        } else {
+            buf_write(&frame, "~", 1); /* past the end, as in less */
+        }
+    }
+
+    /* Status line (never written up to the last column, to avoid scrolling). */
+    char status[512];
+    if (prompt != NULL) {
+        snprintf(status, sizeof(status), "%s", prompt);
+    } else if (p->message[0] != '\0') {
+        snprintf(status, sizeof(status), "%s", p->message);
+    } else {
+        size_t last = p->top + page;
+        if (last > p->row_count) {
+            last = p->row_count;
+        }
+        size_t first_line = p->row_count ? p->rows[p->top].line + 1 : 0;
+        size_t last_line = last ? p->rows[last - 1].line + 1 : 0;
+        unsigned percent = p->row_count ? (unsigned)(last * 100 / p->row_count) : 100;
+        int at_end = (p->top >= pager_max_top(p));
+        snprintf(status, sizeof(status), "%s  lines %zu-%zu/%zu  %u%%%s  (h: help, q: quit)",
+                 p->title, first_line, last_line, p->line_count, percent,
+                 at_end ? "  (END)" : "");
+    }
+    size_t status_len = strlen(status);
+    if (status_len > (size_t)p->width - 1) {
+        status_len = (size_t)p->width - 1;
+    }
+    buf_printf(&frame, "\x1b[%d;1H\x1b[0m\x1b[2K", p->height);
+    if (prompt != NULL) {
+        buf_write(&frame, status, status_len);
+        buf_write(&frame, "\x1b[?25h", 6); /* show the cursor at the prompt */
+    } else {
+        buf_write(&frame, "\x1b[7m", 4);
+        buf_write(&frame, status, status_len);
+        buf_write(&frame, "\x1b[0m", 4);
+    }
+
+    fwrite(frame.data, 1, frame.len, stdout);
+    fflush(stdout);
+    free(frame.data);
+}
+
+/* Waits for a key press and returns a character or a KEY_* code. */
+static int pager_read_key(void)
+{
+    for (;;) {
+        INPUT_RECORD rec;
+        DWORD count = 0;
+        if (!ReadConsoleInputW(pager_in, &rec, 1, &count) || count == 0) {
+            return 'q'; /* input closed: leave the pager */
+        }
+        if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
+            return KEY_RESIZE;
+        }
+        if (rec.EventType != KEY_EVENT || !rec.Event.KeyEvent.bKeyDown) {
+            continue;
+        }
+        switch (rec.Event.KeyEvent.wVirtualKeyCode) {
+        case VK_UP:    return KEY_UP;
+        case VK_DOWN:  return KEY_DOWN;
+        case VK_PRIOR: return KEY_PGUP;
+        case VK_NEXT:  return KEY_PGDN;
+        case VK_HOME:  return KEY_HOME;
+        case VK_END:   return KEY_END;
+        default:       break;
+        }
+        WCHAR ch = rec.Event.KeyEvent.uChar.UnicodeChar;
+        if (ch != 0) {
+            return (int)ch;
+        }
+    }
+}
+
+/*
+ * Reads a line on the status line after the prompt character (e.g. '/').
+ * Returns 1 if confirmed with Enter, 0 if cancelled (Esc, or Backspace on
+ * an empty line). The text is stored in UTF-8.
+ */
+static int pager_read_line(Pager *p, char prefix, char *out, size_t out_size)
+{
+    size_t n = 0;
+    out[0] = '\0';
+    for (;;) {
+        char prompt[300];
+        snprintf(prompt, sizeof(prompt), "%c%s", prefix, out);
+        pager_draw(p, prompt);
+
+        int key = pager_read_key();
+        if (key == '\r' || key == '\n') {
+            return 1;
+        }
+        if (key == 27 || key == 3) {          /* Esc, Ctrl+C */
+            return 0;
+        }
+        if (key == 8) {                       /* Backspace */
+            if (n == 0) {
+                return 0;
+            }
+            do {                              /* remove one UTF-8 character */
+                n--;
+            } while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80);
+            out[n] = '\0';
+            continue;
+        }
+        if (key == KEY_RESIZE) {
+            pager_window_size(&p->width, &p->height);
+            pager_wrap(p);
+            pager_set_top(p, (long long)p->top);
+            continue;
+        }
+        if (key >= 32 && key < 0x10000) {
+            WCHAR wc = (WCHAR)key;
+            char utf8[8];
+            int len = WideCharToMultiByte(CP_UTF8, 0, &wc, 1, utf8, sizeof(utf8), NULL, NULL);
+            if (len > 0 && n + (size_t)len < out_size) {
+                memcpy(out + n, utf8, (size_t)len);
+                n += (size_t)len;
+                out[n] = '\0';
+            }
+        }
+    }
+}
+
+/*
+ * Searches for p->pattern starting from the row after (or before) the top
+ * row, and moves the first match to the top of the screen.
+ */
+static void pager_search(Pager *p, int backward)
+{
+    if (p->pattern[0] == '\0') {
+        snprintf(p->message, sizeof(p->message), "No previous search pattern");
+        return;
+    }
+    int icase = pattern_ignores_case(p->pattern);
+    char plain[4096];
+    long long r = (long long)p->top + (backward ? -1 : 1);
+    while (r >= 0 && r < (long long)p->row_count) {
+        size_t n = pager_row_plain(p, (size_t)r, plain, sizeof(plain));
+        if (find_in(plain, n, p->pattern, 0, icase) >= 0) {
+            p->top = (size_t)r;  /* the match goes on the first screen line */
+            return;
+        }
+        r += backward ? -1 : 1;
+    }
+    snprintf(p->message, sizeof(p->message), "Pattern not found");
+}
+
+static const char pager_help_text[] =
+"\n"
+"                   SUMMARY OF " PACKAGE_NAME " PAGER COMMANDS (" PROGRAM_NAME " -l)\n"
+"\n"
+"  Commands marked with * may be preceded by a number, N.\n"
+"\n"
+"  MOVING\n"
+"\n"
+"  j  e  Down  Enter  ^N  ^E   *  Forward  one line   (or N lines).\n"
+"  k  y  Up  ^P  ^Y  ^K        *  Backward one line   (or N lines).\n"
+"  f  Space  PgDn  ^F  ^V      *  Forward  one window (or N lines).\n"
+"  b  PgUp  ^B                 *  Backward one window (or N lines).\n"
+"  d  ^D                          Forward  one half-window.\n"
+"  u  ^U                          Backward one half-window.\n"
+"  g  <  Home                  *  Go to first line in file (or line N).\n"
+"  G  >  End                   *  Go to last line in file  (or line N).\n"
+"  p  %                        *  Go to beginning of file  (or N percent into file).\n"
+"\n"
+"  SEARCHING\n"
+"\n"
+"  /pattern                       Search forward  for a line containing the pattern.\n"
+"  ?pattern                       Search backward for a line containing the pattern.\n"
+"  n                              Repeat previous search.\n"
+"  N                              Repeat previous search in reverse direction.\n"
+"\n"
+"  The search ignores case when the pattern has no uppercase letters.\n"
+"  An empty pattern repeats the previous search. Matches are highlighted.\n"
+"\n"
+"  OTHER\n"
+"\n"
+"  h  H                           Display this help.\n"
+"  =  ^G                          Print the current position.\n"
+"  r  ^R  ^L                      Repaint the screen.\n"
+"  q  Q                           Exit (from this help: back to the text).\n";
+
+static void pager_run(Pager *p);
+
+/*
+ * Main loop of one pager screen (the text, or the help shown over it).
+ */
+static void pager_run(Pager *p)
+{
+    pager_window_size(&p->width, &p->height);
+    if (pager_wrap(p) != 0) {
+        return;
+    }
+    p->top = 0;
+
+    long count = 0;      /* numeric prefix being typed, 0 = none */
+    for (;;) {
+        char prompt[40];
+        if (count > 0) {
+            snprintf(prompt, sizeof(prompt), ":%ld", count);
+            pager_draw(p, prompt);
+        } else {
+            pager_draw(p, NULL);
+        }
+        p->message[0] = '\0';
+
+        int key = pager_read_key();
+        if (key >= '0' && key <= '9') {
+            if (count < 100000000L) {
+                count = count * 10 + (key - '0');
+            }
+            continue;
+        }
+
+        long n = count;       /* the number typed before the command */
+        count = 0;
+        size_t page = pager_page(p);
+        size_t half = page / 2 ? page / 2 : 1;
+
+        switch (key) {
+        case 'q': case 'Q':
+            return;
+
+        case 'j': case 'e': case '\r': case '\n': case 14 /* ^N */: case 5 /* ^E */:
+        case KEY_DOWN:
+            pager_set_top(p, (long long)p->top + (n ? n : 1));
+            break;
+
+        case 'k': case 'y': case 16 /* ^P */: case 25 /* ^Y */: case 11 /* ^K */:
+        case KEY_UP:
+            pager_set_top(p, (long long)p->top - (n ? n : 1));
+            break;
+
+        case 'f': case ' ': case 6 /* ^F */: case 22 /* ^V */: case KEY_PGDN:
+            pager_set_top(p, (long long)p->top + (n ? (size_t)n : page));
+            break;
+
+        case 'b': case 2 /* ^B */: case KEY_PGUP:
+            pager_set_top(p, (long long)p->top - (long long)(n ? (size_t)n : page));
+            break;
+
+        case 'd': case 4 /* ^D */:
+            pager_set_top(p, (long long)p->top + half);
+            break;
+
+        case 'u': case 21 /* ^U */:
+            pager_set_top(p, (long long)p->top - (long long)half);
+            break;
+
+        case 'g': case '<': case KEY_HOME:
+            pager_set_top(p, n ? (long long)pager_row_of_line(p, (size_t)n - 1) : 0);
+            break;
+
+        case 'G': case '>': case KEY_END:
+            pager_set_top(p, n ? (long long)pager_row_of_line(p, (size_t)n - 1)
+                               : (long long)pager_max_top(p));
+            break;
+
+        case 'p': case '%':
+            pager_set_top(p, (long long)(p->row_count * (size_t)(n > 100 ? 100 : n) / 100));
+            break;
+
+        case '/': case '?': {
+            char pattern[sizeof(p->pattern)];
+            if (pager_read_line(p, (char)key, pattern, sizeof(pattern))) {
+                if (pattern[0] != '\0') {
+                    memcpy(p->pattern, pattern, sizeof(pattern));
+                }
+                p->search_backward = (key == '?');
+                pager_search(p, p->search_backward);
+            }
+            break;
+        }
+
+        case 'n':
+            pager_search(p, p->search_backward);
+            break;
+
+        case 'N':
+            pager_search(p, !p->search_backward);
+            break;
+
+        case 'h': case 'H': {
+            Pager help;
+            memset(&help, 0, sizeof(help));
+            help.text = pager_help_text;
+            help.text_len = sizeof(pager_help_text) - 1;
+            help.title = "HELP -- press q when done";
+            pager_run(&help);
+            free(help.rows);
+            pager_window_size(&p->width, &p->height);
+            pager_wrap(p);
+            pager_set_top(p, (long long)p->top);
+            break;
+        }
+
+        case '=': case 7 /* ^G */: {
+            size_t line = p->row_count ? p->rows[p->top].line + 1 : 0;
+            snprintf(p->message, sizeof(p->message), "%s  line %zu of %zu  byte %zu of %zu",
+                     p->title, line, p->line_count,
+                     p->row_count ? p->rows[p->top].start : 0, p->text_len);
+            break;
+        }
+
+        case KEY_RESIZE: case 'r': case 18 /* ^R */: case 12 /* ^L */: {
+            size_t line = p->row_count ? p->rows[p->top].line : 0;
+            pager_window_size(&p->width, &p->height);
+            pager_wrap(p);
+            pager_set_top(p, (long long)pager_row_of_line(p, line));
+            break;
+        }
+
+        default:
+            break;
+        }
+    }
+}
+
+/*
+ * Shows the captured text in the pager. Returns 1 if the pager ran, 0 if it
+ * could not start (the caller then prints the text as usual).
+ */
+static int pager_show(const char *text, size_t len, const char *title)
+{
+    pager_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    pager_in = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, 0, NULL);
+    if (pager_in == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    DWORD in_mode = 0;
+    if (!GetConsoleMode(pager_in, &in_mode) || !enable_console_ansi()) {
+        CloseHandle(pager_in);
+        return 0;
+    }
+
+    /* Raw keyboard input: no line editing, no echo, Ctrl+C read as a key. */
+    SetConsoleMode(pager_in, ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS);
+    fputs("\x1b[?1049h", stdout); /* switch to the alternate screen */
+
+    Pager p;
+    memset(&p, 0, sizeof(p));
+    p.text = text;
+    p.text_len = len;
+    p.title = title;
+    pager_run(&p);
+    free(p.rows);
+
+    fputs("\x1b[0m\x1b[?25h\x1b[?1049l", stdout); /* restore the screen */
+    fflush(stdout);
+    SetConsoleMode(pager_in, in_mode);
+    CloseHandle(pager_in);
+    return 1;
+}
+
+/* Returns 1 if standard output is a console, where the pager can run. */
+static int pager_available(void)
+{
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) != 0;
+}
+
+#else /* !_WIN32 */
+
+static int pager_available(void)
+{
+    return 0; /* the pager is implemented for the Windows console only */
+}
+
+static int pager_show(const char *text, size_t len, const char *title)
+{
+    (void)text; (void)len; (void)title;
+    return 0;
+}
+
+#endif /* _WIN32 */
 
 /*
  * Parses the value of --color=WHEN. Returns 0 on success, -1 if invalid.
@@ -784,6 +1600,8 @@ int main(int argc, char *argv[])
                 opt.show_tabs = 1;
             } else if (strcmp(name, "show-all") == 0) {
                 opt.show_ends = opt.show_tabs = 1;
+            } else if (strcmp(name, "less") == 0) {
+                opt.pager = 1;
             } else if (strcmp(name, "no-header") == 0) {
                 opt.no_header = 1;
             } else if (strcmp(name, "color") == 0) {
@@ -809,6 +1627,7 @@ int main(int argc, char *argv[])
             case 'A': opt.show_ends = opt.show_tabs = 1; break;
             case 'b': opt.number_nonblank = 1;           break;
             case 'E': opt.show_ends = 1;                 break;
+            case 'l': opt.pager = 1;                     break;
             case 'n': opt.number = 1;                    break;
             case 'q': opt.no_header = 1;                 break;
             case 's': opt.squeeze_blank = 1;             break;
@@ -839,12 +1658,32 @@ int main(int argc, char *argv[])
     /* Decide once, at startup, whether colors can be used. */
     int colored = colors_enabled(opt.color);
 
+    /* -l: collect the output in memory, then show it in the pager. */
+    int use_pager = opt.pager && pager_available();
+    capturing = use_pager;
+
     int exit_code = EXIT_OK;
     for (int f = 0; f < file_count; f++) {
         int result = print_file(files[f], colored);
         if (result > exit_code) {
             exit_code = result;
         }
+    }
+
+    if (use_pager) {
+        capturing = 0;
+        char title[300];
+        if (file_count == 1) {
+            snprintf(title, sizeof(title), "%s",
+                     strcmp(files[0], "-") == 0 ? "(standard input)" : files[0]);
+        } else {
+            snprintf(title, sizeof(title), "%d files", file_count);
+        }
+        const char *text = capture.data != NULL ? capture.data : "";
+        if (!pager_show(text, capture.len, title)) {
+            fwrite(text, 1, capture.len, stdout); /* pager unavailable */
+        }
+        free(capture.data);
     }
 
     free(files);

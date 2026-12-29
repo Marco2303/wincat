@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.1.0] - 2026-12-29
+
+### Added
+
+- `-l`, `--less`: interactive pager modeled on Unix `less`, on the console's alternate screen: line, window and half-window scrolling, go to line / percent, forward and backward search with highlighted matches, `n`/`N`, numeric prefixes, help screen (`h`), status line, window resizing. Ignored when the output is not a console.
+
 ## [1.0.0] - 2026-12-29
 
 First public release. The executable is distributed as `bin/cat.exe`.
@@ -20,4 +26,5 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.1.0]: https://github.com/Marco2303/wincat/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Marco2303/wincat/releases/tag/v1.0.0
