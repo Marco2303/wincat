@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.10.0] - 2026-12-29
+
+### Added
+
+- Go syntax highlighting for `.go` files, in the VS Code *Dark+* colors: control keywords (also `go`, `defer`, `range`, `select`), other keywords and predeclared constants, predeclared and user types (after `type`, in pointers, slices and maps, in declarations, qualified types such as `http.Request`, composite literals), functions, methods and built-ins, strings with escapes, raw strings over several lines, runes, numbers and comments.
+
 ## [1.9.0] - 2026-12-29
 
 ### Added
@@ -84,6 +90,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.10.0]: https://github.com/Marco2303/wincat/releases/tag/v1.10.0
 [1.9.0]: https://github.com/Marco2303/wincat/releases/tag/v1.9.0
 [1.8.0]: https://github.com/Marco2303/wincat/releases/tag/v1.8.0
 [1.7.0]: https://github.com/Marco2303/wincat/releases/tag/v1.7.0

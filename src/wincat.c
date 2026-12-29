@@ -1,7 +1,8 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
  *          in the console, with syntax highlighting for C, C++, Python,
- *          JavaScript, Rust, PowerShell, batch (.bat / .cmd) and C# sources.
+ *          JavaScript, Rust, PowerShell, batch (.bat / .cmd), C# and Go
+ *          sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -58,7 +59,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.9.0"
+#define WINCAT_VERSION  "1.10.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -94,8 +95,8 @@ static void print_help(void)
 "Print the contents of one or more FILEs to standard output, one after the\n"
 "other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp),\n"
 "Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs), Rust (.rs),\n"
-"PowerShell (.ps1, .psm1, .psd1), batch (.bat, .cmd) and C# (.cs, .csx)\n"
-"sources.\n"
+"PowerShell (.ps1, .psm1, .psd1), batch (.bat, .cmd), C# (.cs, .csx) and\n"
+"Go (.go) sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -2895,6 +2896,269 @@ static void colorize_cs(const char *line, size_t len, int colored)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * Go (.go)
+ *
+ * Same palette, mapped the way VS Code Dark+ colors Go:
+ *   - control flow (if, for, range, switch, select, return, go, defer...)
+ *     purple;
+ *   - other keywords (package, import, func, var, const, type, struct,
+ *     interface, map, chan) and true, false, nil, iota blue;
+ *   - built-in types (int, string, error, any...) and type names teal: the
+ *     name after "type", pointer and slice element types (*Node, []byte),
+ *     declared types (var count Counter, w http.ResponseWriter) and
+ *     composite literals (Point{...});
+ *   - function and method names, calls and built-in functions (len, make,
+ *     append...) yellow;
+ *   - strings "..." with escapes, raw strings `...` over several lines,
+ *     runes 'x'; numbers (1_000, 0xFF, 0b1010, 1e9, 2i); comments // and
+ *     block comments over several lines.
+ * An open block comment or raw string goes on to the next line.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow (purple in Dark+). */
+static const char *const go_control[] = {
+    "if", "else", "for", "range", "switch", "case", "default", "select",
+    "break", "continue", "return", "goto", "fallthrough", "go", "defer"
+};
+
+/* Other keywords and predeclared constants (blue in Dark+). */
+static const char *const go_keywords[] = {
+    "package", "import", "func", "var", "const", "type", "struct",
+    "interface", "map", "chan", "true", "false", "nil", "iota"
+};
+
+/* Predeclared types (teal in Dark+). */
+static const char *const go_types[] = {
+    "bool", "string", "int", "int8", "int16", "int32", "int64", "uint",
+    "uint8", "uint16", "uint32", "uint64", "uintptr", "byte", "rune",
+    "float32", "float64", "complex64", "complex128", "error", "any",
+    "comparable"
+};
+
+static int go_in_block_comment; /* a block comment is open */
+static int go_in_raw_string;    /* a raw `...` string is open */
+static int go_expect_type;      /* the next name is a type */
+
+static void colorize_go_reset(void)
+{
+    go_in_block_comment = 0;
+    go_in_raw_string = 0;
+    go_expect_type = 0;
+}
+
+/* Prints a raw string body from line[*i] to its closing backtick; returns
+   1 if the string was closed on this line. */
+static int print_go_raw(const char *line, size_t len, size_t *i, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    while (j < len && line[j] != '`') {
+        j++;
+    }
+    if (j < len) {
+        j++;
+        print_token(colored, COL_STRING, line + start, j - start);
+        *i = j;
+        return 1;
+    }
+    print_token(colored, COL_STRING, line + start, len - start);
+    *i = len;
+    return 0;
+}
+
+/* Prints a "..." string or 'x' rune starting at the quote line[*i]. */
+static void print_go_literal(const char *line, size_t len, size_t *i, int colored)
+{
+    char quote = line[*i];
+    size_t start = *i;
+    size_t j = *i + 1;
+    while (j < len && line[j] != quote) {
+        if (line[j] == '\\' && j + 1 < len) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            size_t esc = j;
+            j += 2;
+            char e = line[j - 1];
+            int digits = (e == 'x') ? 2 : (e == 'u') ? 4 : (e == 'U') ? 8 : 0;
+            for (int k = 0; k < digits && j < len && isxdigit((unsigned char)line[j]); k++) {
+                j++;
+            }
+            if (e >= '0' && e <= '7') {
+                while (j < len && j - esc < 4 && line[j] >= '0' && line[j] <= '7') {
+                    j++;
+                }
+            }
+            print_token(colored, COL_ESCAPE, line + esc, j - esc);
+            start = j;
+            continue;
+        }
+        j++;
+    }
+    if (j < len) {
+        j++;
+    }
+    print_token(colored, COL_STRING, line + start, j - start);
+    *i = j;
+}
+
+static void colorize_go(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+    int prev_name = 0; /* the previous token was a plain name (not a keyword) */
+
+    if (go_in_block_comment) {
+        go_in_block_comment = !print_block_comment(line, len, &i, 0, colored);
+    } else if (go_in_raw_string) {
+        go_in_raw_string = !print_go_raw(line, len, &i, colored);
+    }
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* Comments. */
+        if (c == '/' && i + 1 < len && line[i + 1] == '/') {
+            print_token(colored, COL_COMMENT, line + i, len - i);
+            break;
+        }
+        if (c == '/' && i + 1 < len && line[i + 1] == '*') {
+            go_in_block_comment = !print_block_comment(line, len, &i, 2, colored);
+            continue;
+        }
+
+        /* Strings and runes. */
+        if (c == '`') {
+            print_token(colored, COL_STRING, line + i, 1);
+            i++;
+            go_in_raw_string = !print_go_raw(line, len, &i, colored);
+            prev_name = 0;
+            go_expect_type = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            print_go_literal(line, len, &i, colored);
+            prev_name = 0;
+            go_expect_type = 0;
+            continue;
+        }
+
+        /* Identifier. */
+        if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80) {
+            size_t start = i;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_' ||
+                               (unsigned char)line[i] >= 0x80)) {
+                i++;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+            char next = i < len ? line[i] : '\0';
+            int member = (start > 0 && line[start - 1] == '.');
+            /* Declaration "name Type": a name after a plain name and a space. */
+            int declared = prev_name && start > 0 &&
+                           (line[start - 1] == ' ' || line[start - 1] == '\t');
+
+            int color;
+            int keyword = 0;
+            if (!member && WORD_IN(go_control, w, n)) {
+                color = COL_CONTROL;
+                keyword = 1;
+            } else if (!member && WORD_IN(go_keywords, w, n)) {
+                color = COL_KEYWORD;
+                keyword = 1;
+            } else if (!member && WORD_IN(go_types, w, n)) {
+                color = COL_TYPE;
+            } else if ((go_expect_type || declared) && next == '.') {
+                color = COL_VARIABLE;    /* package of a qualified type */
+                go_expect_type = 2;      /* the name after the dot is the type */
+                print_token(colored, color, w, n);
+                prev_name = 0;
+                continue;
+            } else if (go_expect_type || declared) {
+                color = COL_TYPE;
+            } else if (next == '(') {
+                color = COL_FUNCTION;
+            } else if (next == '{' && isupper((unsigned char)w[0])) {
+                color = COL_TYPE;        /* composite literal: Point{1, 2} */
+            } else if (is_constant_name(w, n)) {
+                color = COL_CONSTANT;
+            } else {
+                color = COL_VARIABLE;
+            }
+            go_expect_type = (n == 4 && strncmp(w, "type", 4) == 0) && !member;
+            if (go_expect_type == 0 && !member && n == 4 && strncmp(w, "chan", 4) == 0) {
+                go_expect_type = 1;
+            }
+            prev_name = !keyword && color != COL_TYPE && color != COL_FUNCTION;
+            print_token(colored, color, w, n);
+            continue;
+        }
+
+        /* Number: 42, 1_000, 0xFF, 0b1010, 0o17, 3.14, 1e9, 2i, 0x1p-2. */
+        if (isdigit((unsigned char)c) ||
+            (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1]))) {
+            size_t start = i;
+            int hex = (c == '0' && i + 1 < len && (line[i + 1] == 'x' || line[i + 1] == 'X'));
+            while (i < len) {
+                char d = line[i];
+                if (isalnum((unsigned char)d) || d == '_' || d == '.') {
+                    i++;
+                } else if ((d == '+' || d == '-') &&
+                           (line[i - 1] == (hex ? 'p' : 'e') || line[i - 1] == (hex ? 'P' : 'E'))) {
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            print_token(colored, COL_NUMBER, line + start, i - start);
+            prev_name = 0;
+            go_expect_type = 0;
+            continue;
+        }
+
+        /* Run of operators and punctuation. */
+        {
+            size_t start = i;
+            while (i < len) {
+                char d = line[i];
+                if (d == ' ' || d == '\t' || d == '"' || d == '\'' || d == '`' || d == '_' ||
+                    isalnum((unsigned char)d) || !ispunct((unsigned char)d)) {
+                    break;
+                }
+                if (d == '/' && i + 1 < len && (line[i + 1] == '/' || line[i + 1] == '*')) {
+                    break;
+                }
+                i++;
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            print_token(colored, COL_PUNCT, line + start, i - start);
+
+            /* A type follows "[]", "]" (map[K]V, [N]T), a pointer "*"
+               written next to the name (*Node, not a * b) and the "." of
+               a qualified type (kept from the package name). */
+            char last = line[i - 1];
+            int pointer = (last == '*' && i < len && (isalpha((unsigned char)line[i]) || line[i] == '_') &&
+                           (start == 0 || line[start - 1] == ' ' || line[start - 1] == '(' ||
+                            line[start - 1] == '[' || line[start - 1] == ']' || i - start > 1));
+            if (go_expect_type == 2 && i - start == 1 && last == '.') {
+                go_expect_type = 1;
+            } else {
+                go_expect_type = (last == ']' && i < len && (isalpha((unsigned char)line[i]) || line[i] == '*')) ||
+                                 pointer;
+            }
+            prev_name = 0;
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -2937,6 +3201,7 @@ static const struct Language {
     { ".cmd", "Batch",  colorize_bat, NULL },
     { ".cs",  "C#",     colorize_cs, colorize_cs_reset },
     { ".csx", "C#",     colorize_cs, colorize_cs_reset },
+    { ".go",  "Go",     colorize_go, colorize_go_reset },
 };
 
 /* Returns the language matching the file extension, or NULL. */
