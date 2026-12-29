@@ -1,0 +1,273 @@
+# wincat
+
+<a href="README.md"><img src="docs/flags/gb.svg" width="20" height="14" alt="Bandiera del Regno Unito"> English</a>
+
+**wincat** è uno strumento a riga di comando per **Windows** che serve a revisionare uno o più file di testo direttamente nella console. Funziona come l'utility Unix `cat`: stampa a video ogni file, uno dopo l'altro, ed evidenzia la sintassi dei sorgenti C e C++ con i colori del tema *Dark+* di Visual Studio Code.
+
+L'eseguibile è distribuito come **`cat.exe`**: un unico file autonomo, senza installazione, senza DLL e senza file di configurazione.
+
+Versione attuale: **1.3.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
+
+![Pager di wincat in Windows PowerShell: quattro file C aperti in tab, con evidenziazione della sintassi](docs/screenshot-pager-tabs.png)
+
+*`cat -l *.c` in Windows PowerShell: il pager con un tab per ogni file e l'evidenziazione della sintassi C.*
+
+## Caratteristiche
+
+- Stampa uno o più file di testo sullo standard output, ciascuno preceduto da una riga di intestazione con il suo percorso; `-` legge lo standard input.
+- Caratteri jolly nei nomi dei file (`cat *.c`, `cat src\*.h`), espansi dal programma stesso, quindi funzionano sia in cmd sia in PowerShell.
+- Pager integrato (`-l`) che funziona come `less` di Unix: scorrimento avanti e indietro, salto a una riga, ricerca con evidenziazione delle corrispondenze. Con più file, ogni file si apre in un proprio tab, in una barra in cima allo schermo.
+- Opzioni in stile Unix: numerazione delle righe, compressione delle righe vuote, fine riga e tabulazioni visibili, opzioni brevi combinabili, `--help` e `--version`.
+- Evidenziazione della sintassi per i file `.c` e `.cpp` (estensione riconosciuta senza distinguere maiuscole e minuscole).
+- Funziona sia in **PowerShell** sia in **cmd**: il programma attiva da solo il supporto ai colori ANSI nella console di Windows.
+- Output pulito quando viene rediretto: `cat file.c > out.txt` scrive testo semplice, senza codici di escape.
+- Un file che non si può leggere viene segnalato e saltato; gli altri file vengono stampati comunque.
+- Facile da estendere ad altri linguaggi tramite una tabella nel sorgente.
+
+## Struttura del progetto
+
+```
+.
+├── bin/
+│   └── cat.exe      eseguibile Windows pronto all'uso
+├── docs/
+│   ├── flags/       bandiere per i link alle lingue
+│   └── screenshot-pager-tabs.png   screenshot usato nel README
+├── src/
+│   └── wincat.c     codice sorgente
+├── Makefile         compilazione con make (MSYS2 / make POSIX)
+├── build.cmd        compilazione da cmd senza make
+├── CHANGELOG.md     storico delle versioni
+├── LICENSE          licenza MIT
+├── README.md        documentazione (inglese)
+└── README.it.md     questo file (italiano)
+```
+
+## Installazione
+
+Il programma è distribuito già compilato: scarica [`bin/cat.exe`](bin/cat.exe) e mettilo in una cartella qualsiasi, meglio se è una cartella presente nel `PATH`, così puoi lanciarlo da ovunque. Non serve nessuna installazione.
+
+Funziona su Windows 10 e successivi: dipende solo da `KERNEL32.dll` e dalla Universal C Runtime, che fanno parte di Windows.
+
+> **Nota per PowerShell:** in PowerShell `cat` è un alias predefinito di `Get-Content`, che ha la precedenza su `cat.exe`. Lancia il programma come `cat.exe` (con l'estensione) oppure con il suo percorso, ad esempio `.\cat.exe file.c`. In cmd, `cat` funziona così com'è.
+
+## Uso
+
+```
+cat [OPTION]... FILE...
+```
+
+| Opzione | Descrizione |
+|---------|-------------|
+| `-A`, `--show-all` | equivale a `-ET` |
+| `-b`, `--number-nonblank` | numera le righe non vuote; ha la precedenza su `-n` |
+| `-E`, `--show-ends` | mostra `$` alla fine di ogni riga |
+| `-l`, `--less` | mostra l'output in un pager interattivo, come `less` (vedi [Pager](#pager)) |
+| `-n`, `--number` | numera tutte le righe |
+| `-q`, `--no-header` | non stampa la riga di intestazione prima di ogni file |
+| `-s`, `--squeeze-blank` | riduce più righe vuote consecutive a una sola |
+| `-T`, `--show-tabs` | mostra i caratteri TAB come `^I` |
+| `--color[=WHEN]` | colori della sintassi: `auto` (predefinito), `always` o `never`; senza `WHEN`, `always` |
+| `-h`, `--help` | mostra l'help ed esce |
+| `-V`, `--version` | mostra la versione ed esce |
+
+Come nelle utility Unix, le opzioni brevi si possono combinare (`-nE` equivale a `-n -E`), `--` chiude le opzioni (ogni argomento successivo è un nome di file) e `-` indica lo standard input. La numerazione delle righe prosegue da un file al successivo.
+
+Un nome di file può contenere i caratteri jolly `*` (qualsiasi sequenza di caratteri) e `?` (esattamente un carattere) nella sua ultima parte, ad esempio `*.c`, `test?.txt` o `src\*.h`. Né cmd né PowerShell espandono i caratteri jolly per i programmi esterni, quindi lo fa `cat` stesso: i file trovati vengono stampati in ordine alfabetico (senza distinguere maiuscole e minuscole), le cartelle vengono saltate e, come nelle shell Unix, i nomi che iniziano con `.` corrispondono solo a un modello che inizia con `.`. Un modello che non corrisponde a nessun file viene segnalato come errore (codice di uscita 2); gli altri argomenti vengono stampati comunque. I caratteri jolly nei nomi delle cartelle (`src*\*.c`) non sono supportati.
+
+Lanciato **senza argomenti**, oppure con `-h` / `--help`, il programma stampa l'help completo ed esce con codice 0. L'help e tutti i messaggi del programma sono in inglese.
+
+Esempi:
+
+```
+cat main.c                         mostra main.c con l'evidenziazione della sintassi
+cat -n main.c utils.c utils.h      mostra tre file con i numeri di riga
+cat -qs notes.txt                  senza intestazione e senza righe vuote ripetute
+cat *.c *.h                        mostra tutti i sorgenti e gli header C della cartella corrente
+cat -l -n main.c utils.c           sfoglia due file nel pager, con i numeri di riga
+cat -A script.c                    mostra le tabulazioni come ^I e le fine riga come $
+cat --color=never x.c > out.txt    salva x.c senza codici colore
+type log.txt | cat -n -            numera le righe dello standard input
+```
+
+Con più file, ognuno è preceduto dalla sua intestazione e separato dal precedente da una riga vuota:
+
+```
+--- Contents of "main.c" ---
+...
+
+--- Contents of "utils.c" ---
+...
+```
+
+## Pager
+
+Con `-l` (`--less`) il programma non fa scorrere il testo davanti a te: lo mostra in un visualizzatore a schermo intero che funziona come il comando `less` di Unix e aspetta i tuoi tasti. Tutte le altre opzioni restano valide (colori, `-n`, `-s`, caratteri jolly, più file).
+
+Il pager usa lo schermo alternativo della console, quindi quando esci con `q` la console torna esattamente com'era. Le righe lunghe vengono spezzate alla larghezza della finestra, e la finestra si può ridimensionare mentre il pager è aperto.
+
+I comandi segnati con \* accettano un numero digitato prima, `N` (ad esempio `50g` va alla riga 50, `5j` scende di 5 righe):
+
+| Tasti | Azione |
+|-------|--------|
+| `j` `e` `Giù` `Invio` `Ctrl+N` `Ctrl+E` | \* avanti di una riga (o di N righe) |
+| `k` `y` `Su` `Ctrl+P` `Ctrl+Y` `Ctrl+K` | \* indietro di una riga (o di N righe) |
+| `f` `Spazio` `PagGiù` `Ctrl+F` `Ctrl+V` | \* avanti di una schermata (o di N righe) |
+| `b` `PagSu` `Ctrl+B` | \* indietro di una schermata (o di N righe) |
+| `d` `Ctrl+D` / `u` `Ctrl+U` | avanti / indietro di mezza schermata |
+| `g` `<` `Home` | \* prima riga (o riga N) |
+| `G` `>` `Fine` | \* ultima riga (o riga N) |
+| `p` `%` | \* inizio (o N per cento del testo) |
+| `/testo` | cerca in avanti |
+| `?testo` | cerca all'indietro |
+| `n` / `N` | ripete l'ultima ricerca / nella direzione opposta |
+| `=` `Ctrl+G` | mostra la posizione corrente |
+| `r` `Ctrl+R` `Ctrl+L` | ridisegna lo schermo |
+| `h` `H` | mostra l'elenco dei comandi |
+| `q` `Q` | esce |
+
+### Più file: i tab
+
+Quando il pager apre due o più file (`cat -l *.c`, `cat -l a.c b.h`), i file non vengono messi uno dopo l'altro: ogni file ha il suo **tab**, e una barra in cima allo schermo li elenca, numerati da 1, con quello aperto evidenziato. Quando i tab non entrano nella finestra, la barra scorre per tenere visibile il tab corrente e mostra `<` / `>` dove ci sono tab nascosti.
+
+```
+ 1 main.c   2 utils.c   3 utils.h   4 README.md
+```
+
+| Tasti | Azione |
+|-------|--------|
+| `Tab` / `:n` | file successivo (dopo l'ultimo torna al primo) |
+| `Shift+Tab` / `:p` | file precedente |
+| `Alt+1` ... `Alt+9` | va al file N della barra |
+| `:x` | primo file |
+| `x` / `:d` | chiude il file corrente; chiudendo l'ultimo il programma esce |
+
+Questi tasti sono stati scelti perché non entrano in conflitto con Windows, cmd, PowerShell o Windows Terminal: `Alt+Tab` appartiene a Windows, `Ctrl+Tab` e `Ctrl+Alt+1..9` cambiano tab in Windows Terminal, e `Alt+frecce` spostano tra i riquadri. I comandi `:n` / `:p` / `:x` / `:d` sono quelli di `less` di Unix.
+
+Ogni tab ricorda la propria posizione, e la riga di stato mostra il nome del file e `(file N of M)`. I numeri di riga (`-n`, `-b`) ripartono da 1 in ogni file, e la riga di intestazione `--- Contents of ...` non viene mostrata, perché il nome del file è già nella barra dei tab.
+
+Il testo cercato è condiviso da tutti i tab. Quando una ricerca (`/`, `?`, `n`, `N`) non trova altre corrispondenze nel file corrente, il pager chiede:
+
+```
+Pattern not found in this file. Search the other files? (y/n)
+```
+
+Con `y` apre il file successivo (nella direzione della ricerca, ricominciando dal primo dopo l'ultimo) che contiene il testo, alla sua prima corrispondenza (cercando all'indietro, all'ultima); con qualsiasi altro tasto la ricerca si ferma nel file corrente.
+
+Le ricerche cercano testo semplice (non espressioni regolari) e non distinguono maiuscole e minuscole quando il testo cercato non contiene lettere maiuscole, come `less -i`. Le corrispondenze sono evidenziate in video inverso; la riga con la corrispondenza viene portata in cima allo schermo. Mentre scrivi il testo da cercare, `Backspace` cancella, `Esc` annulla e `Invio` con il testo vuoto ripete la ricerca precedente.
+
+La riga di stato in basso mostra il nome del file, le righe visibili, la posizione in percentuale e `(END)` alla fine del testo.
+
+Quando l'output non è una console (rediretto su un file o una pipe), `-l` viene ignorato e il testo viene stampato normalmente, come fa `less`. Si può sfogliare anche lo standard input: `type log.txt | cat -l -` legge il testo dalla pipe e i tasti dalla tastiera.
+
+### Codici di uscita
+
+| Codice | Significato |
+|--------|-------------|
+| 0      | Tutti i file sono stati stampati (oppure è stato stampato l'help o la versione) |
+| 1      | Opzione o argomento non valido |
+| 2      | Almeno un file non si è potuto aprire, oppure un modello con caratteri jolly non ha trovato nessun file |
+| 3      | Errore di lettura su almeno un file |
+
+Quando durante la stampa si verificano più errori, viene restituito il codice più alto.
+
+## Compilazione dai sorgenti
+
+La versione e le opzioni di compilazione sono le stesse con entrambi i metodi. Serve GCC per Windows, ad esempio da [MSYS2](https://www.msys2.org/) (ambiente UCRT64).
+
+Con **make** (shell MSYS2 UCRT64, o qualsiasi shell con `make` e `gcc` di MSYS2 nel `PATH`):
+
+```
+make            # compila bin/cat.exe
+make clean      # lo cancella
+make rebuild    # clean, poi compila
+make version    # stampa la versione
+```
+
+Senza make, da **cmd** (con `gcc` nel `PATH`):
+
+```
+build.cmd
+```
+
+Il sorgente ha una variante POSIX (colori quando l'output è un terminale), ma è sviluppato e provato solo su Windows.
+
+## Versionamento
+
+wincat segue il [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`):
+
+- **MAJOR** per le modifiche che rompono la compatibilità (opzioni o formato dell'output),
+- **MINOR** per le nuove funzionalità,
+- **PATCH** per le correzioni di bug.
+
+La versione è definita in un solo punto, la macro `WINCAT_VERSION` in `src/wincat.c`; viene mostrata da `cat --version` e letta da `make version`. Ogni versione è elencata in [CHANGELOG.md](CHANGELOG.md) ed è marcata in git con un'etichetta `vMAJOR.MINOR.PATCH` (ad esempio `v1.0.0`).
+
+Per pubblicare una nuova versione:
+
+1. aggiorna `WINCAT_VERSION` in `src/wincat.c`;
+2. aggiungi una sezione a `CHANGELOG.md`;
+3. esegui `make rebuild` e fai il commit del sorgente insieme al nuovo `bin/cat.exe`;
+4. marca il commit: `git tag -a v1.2.0 -m "wincat 1.2.0"`.
+
+## Evidenziazione della sintassi
+
+### Quando vengono usati i colori
+
+La decisione viene presa una sola volta, all'avvio:
+
+- `--color=never` → niente colori; `--color=always` → colori anche quando l'output è rediretto.
+- `--color=auto` (predefinito):
+  1. se è impostata la variabile d'ambiente `NO_COLOR` → niente colori;
+  2. se `COMMTYPE` vale `PowerShell`, `PowerShellCore` o `CMD` → colori (utile per i test);
+  3. se lo standard output è rediretto su un file o una pipe → niente colori;
+  4. se lo standard output è una console Windows → il programma attiva `ENABLE_VIRTUAL_TERMINAL_PROCESSING` con `SetConsoleMode`, così sia PowerShell sia cmd (Windows 10 e successivi) interpretano i codici ANSI; se la console rifiuta, il testo viene stampato senza colori.
+
+### Tavolozza
+
+I colori sono emessi come sequenze ANSI a 256 colori (`ESC[38;5;<codice>m`), ognuno il più vicino al colore del tema *Dark+* di VS Code:
+
+| Elemento | Codice | Colore Dark+ | Esempi |
+|----------|--------|--------------|--------|
+| Parole chiave di controllo, preprocessore | 175 | `#C586C0` | `if`, `return`, `#include`, `#define` |
+| Parole chiave | 74 | `#569CD6` | `int`, `const`, `static`, `struct`, `true` |
+| Tipi di libreria | 79 | `#4EC9B0` | `size_t`, `FILE`, `uint32_t`, `HANDLE` |
+| Costanti e macro | 75 | `#4FC1FF` | `NULL`, `EOF`, `MAX_SIZE` |
+| Nomi di funzione | 187 | `#DCDCAA` | identificatore seguito da `(` |
+| Variabili | 117 | `#9CDCFE` | altri identificatori |
+| Stringhe, caratteri, nomi degli header | 174 | `#CE9178` | `"testo"`, `'c'`, `<stdio.h>` |
+| Sequenze di escape | 180 | `#D7BA7D` | `\n`, `\t`, `\x1b` |
+| Numeri | 151 | `#B5CEA8` | `42`, `0x1F`, `3.14f`, `1e-3` |
+| Commenti | 65 | `#6A9955` | `// ...`, `/* ... */` (anche su più righe) |
+| Operatori, punteggiatura | 252 | `#D4D4D4` | `(`, `==`, `;` |
+
+I codici sono definiti in un unico `enum` all'inizio del colorizzatore in `src/wincat.c`, quindi la tavolozza si cambia in un solo punto.
+
+### Aggiungere un nuovo linguaggio
+
+Aggiungi una voce alla tabella `languages[]` in `src/wincat.c`:
+
+```c
+{ ".ext", "Nome del linguaggio", colorize_fn, reset_fn },
+```
+
+- `colorize_fn` ha la firma `void colorize_fn(const char *line, size_t len, int colored);`. Riceve il contenuto di una riga, senza il terminatore, e deve stamparlo con `print_token()` (testo colorato) o `emit()` (testo semplice), così che opzioni come `-T` continuino a funzionare.
+- `reset_fn` ha la firma `void reset_fn(void);` e viene chiamata prima di ogni file, per azzerare lo stato portato da una riga all'altra (ad esempio un commento a blocco aperto). Usa `NULL` se il colorizzatore non ha stato.
+
+Per i linguaggi simili al C puoi riutilizzare `colorize_c` e `colorize_c_reset`.
+
+I file la cui estensione non è nella tabella vengono stampati esattamente come sono, senza codici colore.
+
+## Autore
+
+**Marco Tosti**
+
+## Licenza
+
+Rilasciato con [licenza MIT](LICENSE). Copyright (c) 2026 Marco Tosti.
+
+## AI utilizzate
+
+Il programma e la sua documentazione sono stati sviluppati con l'aiuto di questi assistenti di programmazione AI:
+
+- **Neutrino-2** (modello `neutrino-2`, provider `neutrino`), nell'ambiente OpenCode
+- **Claude Opus 5.5** (modello `claude-opus-5-5`, provider Anthropic), in Claude Code

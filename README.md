@@ -1,5 +1,7 @@
 # wincat
 
+<a href="README.it.md"><img src="docs/flags/it.svg" width="20" height="14" alt="Italian flag"> Italiano</a>
+
 **wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C and C++ sources in the colors of the Visual Studio Code *Dark+* theme.
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
@@ -29,6 +31,7 @@ Current version: **1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
 ├── bin/
 │   └── cat.exe      ready-to-use Windows executable
 ├── docs/
+│   ├── flags/       flag icons for the language links
 │   └── screenshot-pager-tabs.png   screenshot used in this README
 ├── src/
 │   └── wincat.c     source code
@@ -36,7 +39,8 @@ Current version: **1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
 ├── build.cmd        build from cmd without make
 ├── CHANGELOG.md     version history
 ├── LICENSE          MIT license
-└── README.md
+├── README.md        this file (English)
+└── README.it.md     Italian translation
 ```
 
 ## Installation
