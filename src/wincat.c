@@ -1,7 +1,7 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
  *          in the console, with syntax highlighting for C, C++, Python,
- *          JavaScript, Rust and PowerShell sources.
+ *          JavaScript, Rust, PowerShell and batch (.bat / .cmd) sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -52,12 +52,13 @@
 #include <unistd.h>
 #include <strings.h>
 #define _stricmp strcasecmp
+#define _strnicmp strncasecmp
 #endif
 
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.7.0"
+#define WINCAT_VERSION  "1.8.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -92,8 +93,8 @@ static void print_help(void)
 "Usage: " PROGRAM_NAME " [OPTION]... FILE...\n"
 "Print the contents of one or more FILEs to standard output, one after the\n"
 "other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp),\n"
-"Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs), Rust (.rs) and\n"
-"PowerShell (.ps1, .psm1, .psd1) sources.\n"
+"Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs), Rust (.rs),\n"
+"PowerShell (.ps1, .psm1, .psd1) and batch (.bat, .cmd) sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -2222,6 +2223,297 @@ static void colorize_ps(const char *line, size_t len, int colored)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * Batch files (.bat, .cmd)
+ *
+ * Same palette, mapped the way VS Code Dark+ colors batch files; keywords
+ * and commands are case-insensitive, as in cmd itself:
+ *   - control flow (if, else, for, in, do, goto, call, exit) purple;
+ *   - built-in commands (echo, set, setlocal, cd, del...) and the
+ *     operators not, exist, defined, equ, neq, lss... blue;
+ *   - external commands (the first word of a command, e.g. git) and
+ *     labels (:loop, goto :eof, call :sub) yellow;
+ *   - variables %NAME%, %NAME:~0,5%, %1, %~dp0, %*, %%i, %%~nxi and
+ *     !NAME! light blue, also inside strings and echo text;
+ *   - switches (/a, /s, /b) bright blue, strings "..." orange, the escape
+ *     character ^ and the character after it gold;
+ *   - comments: REM ... and :: ... green.
+ * The text after "echo" is shown plain, with its variables colored.
+ * Nothing is carried over from one line to the next.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow (purple in Dark+). */
+static const char *const bat_control[] = {
+    "if", "else", "for", "in", "do", "goto", "call", "exit"
+};
+
+/* Built-in commands and word operators (blue in Dark+). */
+static const char *const bat_keywords[] = {
+    "echo", "set", "setlocal", "endlocal", "shift", "cd", "chdir", "pushd",
+    "popd", "start", "title", "pause", "cls", "copy", "xcopy", "move",
+    "del", "erase", "ren", "rename", "md", "mkdir", "rd", "rmdir", "type",
+    "dir", "color", "ver", "vol", "path", "prompt", "verify", "assoc",
+    "ftype", "break", "mklink", "date", "time", "not", "exist", "defined",
+    "errorlevel", "cmdextversion", "equ", "neq", "lss", "leq", "gtr", "geq",
+    "enabledelayedexpansion", "disabledelayedexpansion", "enableextensions",
+    "disableextensions", "nul", "con", "aux", "prn"
+};
+
+static int bat_name_char(char c)
+{
+    return isalnum((unsigned char)c) || c == '_' || c == '-' || c == '.' ||
+           c == '$' || c == '#' || (unsigned char)c >= 0x80;
+}
+
+/*
+ * Length of the variable starting at line[i] ('%' or '!'), or 0:
+ * %%i %%~nxi (for loops), %1 %* %~dp0 (arguments), %NAME% %NAME:~0,5%
+ * and !NAME! (delayed expansion).
+ */
+static size_t bat_variable_length(const char *line, size_t len, size_t i)
+{
+    size_t j = i + 1;
+    if (j >= len) {
+        return 0;
+    }
+    if (line[i] == '%' && line[j] == '%') {                 /* %%i, %%~nxi */
+        j++;
+        if (j < len && line[j] == '~') {
+            j++;
+        }
+        size_t start = j;
+        while (j < len && isalpha((unsigned char)line[j])) {
+            j++;
+        }
+        return j > start ? j - i : 0;
+    }
+    if (line[i] == '%' && (isdigit((unsigned char)line[j]) || line[j] == '*')) {
+        return 2;                                           /* %1, %* */
+    }
+    if (line[i] == '%' && line[j] == '~') {                 /* %~dp0, %~1 */
+        j++;
+        while (j < len && isalpha((unsigned char)line[j]) && !isdigit((unsigned char)line[j])) {
+            j++;
+        }
+        if (j < len && isdigit((unsigned char)line[j])) {
+            return j + 1 - i;
+        }
+        return 0;
+    }
+    /* %NAME% / !NAME!, with an optional :~start,len or :old=new part. */
+    char close = line[i];
+    if (!bat_name_char(line[j])) {
+        return 0;
+    }
+    while (j < len && line[j] != close && line[j] != ' ' && line[j] != '\t' &&
+           line[j] != '"' && (bat_name_char(line[j]) || line[j] == ':' ||
+                              line[j] == '~' || line[j] == ',' || line[j] == '=')) {
+        j++;
+    }
+    return (j < len && line[j] == close) ? j + 1 - i : 0;
+}
+
+/*
+ * Prints text where only variables and ^escapes are colored (strings and
+ * echo text), from line[*i] until a character in `stop` (not printed) or
+ * the end of the line.
+ */
+static void print_bat_text(const char *line, size_t len, size_t *i, int base,
+                           const char *stop, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    while (j < len && strchr(stop, line[j]) == NULL) {
+        if (line[j] == '%' || line[j] == '!') {
+            size_t n = bat_variable_length(line, len, j);
+            if (n > 0) {
+                print_token(colored, base, line + start, j - start);
+                print_token(colored, COL_VARIABLE, line + j, n);
+                j += n;
+                start = j;
+                continue;
+            }
+        }
+        if (line[j] == '^' && j + 1 < len && base != COL_STRING) {
+            print_token(colored, base, line + start, j - start);
+            print_token(colored, COL_ESCAPE, line + j, 2);
+            j += 2;
+            start = j;
+            continue;
+        }
+        j++;
+    }
+    print_token(colored, base, line + start, j - start);
+    *i = j;
+}
+
+static void colorize_bat(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+    int command_start = 1; /* the next word is a command */
+    int expect_label = 0;  /* after goto / call: a label may follow */
+    int list_next = 0;     /* after "in": the next ( opens a list, not a block */
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* "@" before a command (@echo off). */
+        if (c == '@' && command_start) {
+            print_token(colored, COL_PUNCT, line + i, 1);
+            i++;
+            continue;
+        }
+
+        /* Comment: ":: ..." */
+        if (c == ':' && command_start && i + 1 < len && line[i + 1] == ':') {
+            print_token(colored, COL_COMMENT, line + i, len - i);
+            break;
+        }
+
+        /* Label: ":name" as a command, or after goto / call. */
+        if (c == ':' && (command_start || expect_label)) {
+            size_t j = i + 1;
+            while (j < len && line[j] != ' ' && line[j] != '\t' && line[j] != '&' &&
+                   line[j] != '|' && line[j] != '>' && line[j] != '<') {
+                j++;
+            }
+            print_token(colored, COL_FUNCTION, line + i, j - i);
+            i = j;
+            command_start = 0;
+            expect_label = 0;
+            continue;
+        }
+
+        /* Variables. */
+        if (c == '%' || c == '!') {
+            size_t n = bat_variable_length(line, len, i);
+            if (n > 0) {
+                print_token(colored, COL_VARIABLE, line + i, n);
+                i += n;
+                command_start = 0;
+                expect_label = 0;
+                continue;
+            }
+        }
+
+        /* String: "..." (variables inside are colored). */
+        if (c == '"') {
+            print_token(colored, COL_STRING, line + i, 1);
+            i++;
+            print_bat_text(line, len, &i, COL_STRING, "\"", colored);
+            if (i < len) {
+                print_token(colored, COL_STRING, line + i, 1); /* closing quote */
+                i++;
+            }
+            command_start = 0;
+            expect_label = 0;
+            continue;
+        }
+
+        /* Escape character: ^ and the character after it. */
+        if (c == '^' && i + 1 < len) {
+            print_token(colored, COL_ESCAPE, line + i, 2);
+            i += 2;
+            continue;
+        }
+
+        /* Switch: /a, /s, /? (after a space, not part of a path). */
+        if (c == '/' && i > 0 && (line[i - 1] == ' ' || line[i - 1] == '\t') &&
+            i + 1 < len && (isalnum((unsigned char)line[i + 1]) || line[i + 1] == '?')) {
+            size_t j = i + 1;
+            while (j < len && (isalnum((unsigned char)line[j]) || line[j] == '?' || line[j] == ':' ||
+                               line[j] == '-')) {
+                j++;
+            }
+            if (j >= len || line[j] == ' ' || line[j] == '\t' || line[j] == '"' ||
+                line[j] == '&' || line[j] == '|' || line[j] == '>' || line[j] == ')') {
+                print_token(colored, COL_CONSTANT, line + i, j - i);
+                i = j;
+                continue;
+            }
+        }
+
+        /* Word: command, keyword, label name or argument. */
+        if (bat_name_char(c) || c == '\\' || c == ':' || c == '/' || c == '*' || c == '?') {
+            size_t start = i;
+            while (i < len && (bat_name_char(line[i]) || line[i] == '\\' || line[i] == ':' ||
+                               line[i] == '/' || line[i] == '*' || line[i] == '?')) {
+                i++;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+
+            /* REM: the rest of the line is a comment. */
+            if (command_start && n == 3 && _strnicmp(w, "rem", 3) == 0) {
+                print_token(colored, COL_COMMENT, w, len - start);
+                break;
+            }
+
+            int color;
+            if (expect_label) {
+                color = WORD_IN_CI(bat_control, w, n) || WORD_IN_CI(bat_keywords, w, n)
+                        ? COL_KEYWORD : COL_FUNCTION;   /* goto end, call sub */
+            } else if (WORD_IN_CI(bat_control, w, n)) {
+                color = COL_CONTROL;
+            } else if (WORD_IN_CI(bat_keywords, w, n)) {
+                color = COL_KEYWORD;
+            } else if (command_start) {
+                color = COL_FUNCTION;   /* external command, e.g. git */
+            } else if (isdigit((unsigned char)w[0]) && strspn(w, "0123456789") == n) {
+                color = COL_NUMBER;
+            } else {
+                color = COL_PUNCT;      /* argument */
+            }
+            print_token(colored, color, w, n);
+            list_next = (n == 2 && _strnicmp(w, "in", 2) == 0);
+
+            int is_echo = (n == 4 && _strnicmp(w, "echo", 4) == 0) ||
+                          (n == 5 && _strnicmp(w, "echo.", 5) == 0);
+            int is_jump = (n == 4 && _strnicmp(w, "goto", 4) == 0) ||
+                          (n == 4 && _strnicmp(w, "call", 4) == 0);
+            int keeps_command = WORD_IN_CI(bat_control, w, n) &&
+                                !is_jump && _strnicmp(w, "exit", 4) != 0;
+            expect_label = is_jump ? 1 : (expect_label && color == COL_KEYWORD);
+            command_start = keeps_command;  /* if / else / do: a command follows */
+
+            /* echo: the rest of the command is plain text. */
+            if (is_echo && command_start == 0) {
+                print_bat_text(line, len, &i, COL_PUNCT, "&|<>", colored);
+            }
+            continue;
+        }
+
+        /* Operators: & && | || > >> < ( ) == and others. */
+        {
+            size_t start = i;
+            while (i < len && strchr("&|<>()=,;+*-", line[i]) != NULL) {
+                i++;
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            char last = line[i - 1];
+            int redirect = memchr(line + start, '>', i - start) != NULL ||
+                           memchr(line + start, '<', i - start) != NULL;
+            print_token(colored, COL_PUNCT, line + start, i - start);
+            /* After & && | || or a block's "(", a new command starts; not
+               after a redirection (2>&1) or the "(" of a for list. */
+            command_start = !redirect && (last == '&' || last == '|' ||
+                                          (last == '(' && !list_next));
+            list_next = 0;
+            expect_label = 0;
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -2260,6 +2552,8 @@ static const struct Language {
     { ".ps1", "PowerShell", colorize_ps, colorize_ps_reset },
     { ".psm1", "PowerShell", colorize_ps, colorize_ps_reset },
     { ".psd1", "PowerShell", colorize_ps, colorize_ps_reset },
+    { ".bat", "Batch",  colorize_bat, NULL },
+    { ".cmd", "Batch",  colorize_bat, NULL },
 };
 
 /* Returns the language matching the file extension, or NULL. */

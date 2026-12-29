@@ -2,11 +2,11 @@
 
 <a href="README.it.md"><img src="docs/flags/it.svg" width="20" height="14" alt="Italian flag"> Italiano</a>
 
-**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C, C++, Python, JavaScript, Rust and PowerShell sources in the colors of the Visual Studio Code *Dark+* theme.
+**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C, C++, Python, JavaScript, Rust, PowerShell and batch sources in the colors of the Visual Studio Code *Dark+* theme.
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
 
-Current version: **1.7.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **1.8.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ![wincat pager in Windows PowerShell: four C files open in tabs, with syntax highlighting](docs/screenshot-pager-tabs.png)
 
@@ -18,7 +18,7 @@ Current version: **1.7.0** (see [CHANGELOG.md](CHANGELOG.md)).
 - Wildcards in file names (`cat *.c`, `cat src\*.h`), expanded by the program itself, so they work in both cmd and PowerShell.
 - Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches. With several files, each file opens in its own tab, in a tab bar at the top of the screen.
 - Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
-- Syntax highlighting for C and C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`), JavaScript (`.js`, `.mjs`, `.cjs`), Rust (`.rs`) and PowerShell (`.ps1`, `.psm1`, `.psd1`) files (extension matched case-insensitively).
+- Syntax highlighting for C and C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`), JavaScript (`.js`, `.mjs`, `.cjs`), Rust (`.rs`), PowerShell (`.ps1`, `.psm1`, `.psd1`) and batch (`.bat`, `.cmd`) files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
 - Clean output when redirected: `cat file.c > out.txt` writes plain text, with no escape codes.
 - A file that cannot be read is reported and skipped; the other files are still printed.
@@ -303,6 +303,22 @@ PowerShell uses the same palette; keywords and operators are recognized in any c
 | Escape sequences | 180 | `` `n ``, `` `t ``, `''` in single-quoted strings |
 | Numbers | 151 | `42`, `0xFF`, `1.5`, `10MB` |
 | Comments | 65 | `# ...`, `<# ... #>` (also multi-line) |
+
+Batch files (`.bat`, `.cmd`) use the same palette; commands and keywords are recognized in any case, as in cmd itself:
+
+| Token | Code | Examples |
+|-------|------|----------|
+| Control flow | 175 | `if`, `else`, `for`, `in`, `do`, `goto`, `call`, `exit` |
+| Built-in commands, word operators | 74 | `echo`, `set`, `setlocal`, `cd`, `del`, `mkdir`, `not`, `exist`, `defined`, `equ`, `errorlevel` |
+| External commands, labels | 187 | `gcc`, `findstr`, `:loop`, `goto :eof`, `call :sub` |
+| Variables (also in strings and `echo` text) | 117 | `%NAME%`, `%NAME:~0,5%`, `%1`, `%*`, `%~dp0`, `%%i`, `%%~nxi`, `!NAME!` |
+| Switches | 75 | `/a`, `/b`, `/d`, `/i` |
+| Strings | 174 | `"%~dp0bin"` |
+| Escape character | 180 | `^&`, `^>` |
+| Numbers | 151 | `exit /b 0`, `2>&1` |
+| Comments | 65 | `REM ...`, `:: ...` |
+
+The text after `echo` is shown plain, with only its variables and escapes colored; the first word of each command (also after `&`, `|`, `if ...`, `do (`) is shown as a command.
 
 The codes are defined in a single `enum` at the top of the colorizer in `src/wincat.c`, so the palette can be changed in one place.
 

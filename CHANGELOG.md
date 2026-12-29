@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.8.0] - 2026-12-29
+
+### Added
+
+- Batch file syntax highlighting for `.bat` and `.cmd` files, in the VS Code *Dark+* colors: case-insensitive control keywords, built-in commands and word operators, external commands, labels (`:loop`, `goto :eof`, `call :sub`), all forms of variables (`%NAME%`, `%NAME:~0,5%`, `%1`, `%~dp0`, `%%i`, `%%~nxi`, `!NAME!`) also inside strings and `echo` text, switches (`/b`), strings, the `^` escape, numbers and comments (`REM`, `::`).
+
 ## [1.7.0] - 2026-12-29
 
 ### Added
@@ -72,6 +78,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.8.0]: https://github.com/Marco2303/wincat/releases/tag/v1.8.0
 [1.7.0]: https://github.com/Marco2303/wincat/releases/tag/v1.7.0
 [1.6.0]: https://github.com/Marco2303/wincat/releases/tag/v1.6.0
 [1.5.0]: https://github.com/Marco2303/wincat/releases/tag/v1.5.0
