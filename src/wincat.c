@@ -1,7 +1,7 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
- *          in the console, with syntax highlighting for C, C++ and Python
- *          sources.
+ *          in the console, with syntax highlighting for C, C++, Python and
+ *          JavaScript sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -57,7 +57,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.4.0"
+#define WINCAT_VERSION  "1.5.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -91,8 +91,8 @@ static void print_help(void)
     printf(
 "Usage: " PROGRAM_NAME " [OPTION]... FILE...\n"
 "Print the contents of one or more FILEs to standard output, one after the\n"
-"other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp)\n"
-"and Python (.py, .pyw, .pyi) sources.\n"
+"other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp),\n"
+"Python (.py, .pyw, .pyi) and JavaScript (.js, .mjs, .cjs) sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -401,7 +401,8 @@ enum {
     COL_ESCAPE   = 180, /* #D7BA7D  \n, \", \x1b inside literals        */
     COL_NUMBER   = 151, /* #B5CEA8  42, 0x1F, 3.14f                     */
     COL_COMMENT  = 65,  /* #6A9955  comments                            */
-    COL_PUNCT    = 252  /* #D4D4D4  operators and punctuation           */
+    COL_PUNCT    = 252, /* #D4D4D4  operators and punctuation           */
+    COL_REGEX    = 167  /* #D16969  regular expressions (JavaScript)    */
 };
 
 /* Control-flow keywords (purple in Dark+). */
@@ -1037,6 +1038,378 @@ static void colorize_py(const char *line, size_t len, int colored)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * JavaScript (.js, .mjs, .cjs)
+ *
+ * Same palette, mapped the way VS Code Dark+ colors JavaScript:
+ *   - control flow, import / export, await / yield purple;
+ *   - declarations and operators written as words (function, const, let,
+ *     class, new, typeof...), this, null, undefined, true, false and the
+ *     arrow => blue;
+ *   - built-in objects (Object, Array, Promise, Math, JSON, console...),
+ *     the name after "class", "extends" and "new" teal;
+ *   - the name after "function" and calls yellow;
+ *   - strings '...' and "..." with escapes; template literals `...` over
+ *     several lines, with their ${...} expressions; regular expressions
+ *     /.../flags in red; comments // and block comments (also multi-line).
+ * An open block comment or template literal is carried to the next line.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow, modules, await / yield (purple in Dark+). */
+static const char *const js_control[] = {
+    "if", "else", "for", "while", "do", "switch", "case", "default",
+    "break", "continue", "return", "try", "catch", "finally", "throw",
+    "import", "export", "from", "await", "yield"
+};
+
+/* Declarations, word operators and language constants (blue in Dark+). */
+static const char *const js_keywords[] = {
+    "function", "const", "let", "var", "class", "extends", "new", "delete",
+    "typeof", "instanceof", "in", "of", "void", "this", "super", "null",
+    "undefined", "true", "false", "async", "static", "get", "set",
+    "debugger", "with", "NaN", "Infinity", "as"
+};
+
+/* Built-in objects and classes (teal in Dark+). */
+static const char *const js_types[] = {
+    "Object", "Array", "String", "Number", "Boolean", "BigInt", "Symbol",
+    "Function", "Promise", "Map", "Set", "WeakMap", "WeakSet", "WeakRef",
+    "Date", "RegExp", "Error", "TypeError", "RangeError", "SyntaxError",
+    "ReferenceError", "EvalError", "URIError", "AggregateError", "JSON",
+    "Math", "Reflect", "Proxy", "Intl", "ArrayBuffer", "DataView",
+    "Uint8Array", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array",
+    "Int32Array", "Float32Array", "Float64Array", "BigInt64Array",
+    "BigUint64Array", "globalThis", "console"
+};
+
+/* Keywords after which a '/' starts a regular expression, not a division. */
+static const char *const js_regex_after[] = {
+    "return", "typeof", "instanceof", "in", "of", "new", "delete", "void",
+    "throw", "case", "do", "else", "yield", "await"
+};
+
+static int js_in_block_comment; /* a block comment is still open */
+static int js_in_template;      /* a template literal is still open */
+static int js_expect;           /* 'f' after function, 't' after class/new */
+
+static void colorize_js_reset(void)
+{
+    js_in_block_comment = 0;
+    js_in_template = 0;
+    js_expect = 0;
+}
+
+/* Prints a '...' or "..." string starting at the quote line[*i]. */
+static void print_js_string(const char *line, size_t len, size_t *i, int colored)
+{
+    char quote = line[*i];
+    size_t start = *i;
+    size_t j = *i + 1;
+    while (j < len && line[j] != quote) {
+        if (line[j] == '\\' && j + 1 < len) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            size_t esc = j;
+            j += 2;
+            char kind = line[j - 1];
+            if (kind == 'x') {
+                for (int k = 0; k < 2 && j < len && isxdigit((unsigned char)line[j]); k++) {
+                    j++;
+                }
+            } else if (kind == 'u' && j < len && line[j] == '{') {
+                while (j < len && line[j] != '}') {
+                    j++;
+                }
+                if (j < len) {
+                    j++;
+                }
+            } else if (kind == 'u') {
+                for (int k = 0; k < 4 && j < len && isxdigit((unsigned char)line[j]); k++) {
+                    j++;
+                }
+            }
+            print_token(colored, COL_ESCAPE, line + esc, j - esc);
+            start = j;
+        } else {
+            j++;
+        }
+    }
+    if (j < len) {
+        j++; /* closing quote */
+    }
+    print_token(colored, COL_STRING, line + start, j - start);
+    *i = j;
+}
+
+/*
+ * Prints the body of a template literal from line[*i] (after the opening
+ * backtick, or the start of a continuation line) up to and including the
+ * closing backtick. ${...} expressions are shown with blue delimiters.
+ * Returns 1 if the template was closed on this line.
+ */
+static int print_js_template(const char *line, size_t len, size_t *i, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    while (j < len) {
+        char c = line[j];
+        if (c == '`') {
+            j++;
+            print_token(colored, COL_STRING, line + start, j - start);
+            *i = j;
+            return 1;
+        }
+        if (c == '\\' && j + 1 < len) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            print_token(colored, COL_ESCAPE, line + j, 2);
+            j += 2;
+            start = j;
+            continue;
+        }
+        if (c == '$' && j + 1 < len && line[j + 1] == '{') {
+            print_token(colored, COL_STRING, line + start, j - start);
+            print_token(colored, COL_KEYWORD, line + j, 2);
+            size_t expr = j + 2;
+            size_t k = expr;
+            int depth = 1;
+            while (k < len) {
+                if (line[k] == '{') {
+                    depth++;
+                } else if (line[k] == '}' && --depth == 0) {
+                    break;
+                }
+                k++;
+            }
+            print_token(colored, COL_VARIABLE, line + expr, k - expr);
+            j = k;
+            if (j < len) {
+                print_token(colored, COL_KEYWORD, line + j, 1);
+                j++;
+            }
+            start = j;
+            continue;
+        }
+        j++;
+    }
+    print_token(colored, COL_STRING, line + start, len - start);
+    *i = len;
+    return 0;
+}
+
+/*
+ * Returns the length of a regular expression literal /.../flags starting
+ * at line[i], or 0 if it does not end on this line.
+ */
+static size_t js_regex_length(const char *line, size_t len, size_t i)
+{
+    size_t j = i + 1;
+    int in_class = 0;
+    while (j < len) {
+        char c = line[j];
+        if (c == '\\') {
+            j += 2;
+            continue;
+        }
+        if (c == '[') {
+            in_class = 1;
+        } else if (c == ']') {
+            in_class = 0;
+        } else if (c == '/' && !in_class) {
+            j++;
+            while (j < len && isalpha((unsigned char)line[j])) {
+                j++; /* flags: g, i, m, s, u, y, d, v */
+            }
+            return j - i;
+        }
+        j++;
+    }
+    return 0;
+}
+
+static void colorize_js(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+    int regex_ok = 1; /* a '/' here would start a regular expression */
+
+    if (js_in_block_comment) {
+        js_in_block_comment = !print_block_comment(line, len, &i, 0, colored);
+    } else if (js_in_template) {
+        js_in_template = !print_js_template(line, len, &i, colored);
+        regex_ok = 0;
+    }
+
+    /* Shebang (#!/usr/bin/env node) on the first line: a comment. */
+    if (i == 0 && len >= 2 && line[0] == '#' && line[1] == '!') {
+        print_token(colored, COL_COMMENT, line, len);
+        return;
+    }
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* Comments. */
+        if (c == '/' && i + 1 < len && line[i + 1] == '/') {
+            print_token(colored, COL_COMMENT, line + i, len - i);
+            break;
+        }
+        if (c == '/' && i + 1 < len && line[i + 1] == '*') {
+            js_in_block_comment = !print_block_comment(line, len, &i, 2, colored);
+            continue;
+        }
+
+        /* Regular expression literal. */
+        if (c == '/' && regex_ok) {
+            size_t n = js_regex_length(line, len, i);
+            if (n > 0) {
+                print_token(colored, COL_REGEX, line + i, n);
+                i += n;
+                regex_ok = 0;
+                continue;
+            }
+        }
+
+        /* Strings and template literals. */
+        if (c == '"' || c == '\'') {
+            print_js_string(line, len, &i, colored);
+            regex_ok = 0;
+            js_expect = 0;
+            continue;
+        }
+        if (c == '`') {
+            print_token(colored, COL_STRING, line + i, 1);
+            i++;
+            js_in_template = !print_js_template(line, len, &i, colored);
+            regex_ok = 0;
+            js_expect = 0;
+            continue;
+        }
+
+        /* Identifier (also $name, _name and #private). */
+        if (isalpha((unsigned char)c) || c == '_' || c == '$' || c == '#' ||
+            (unsigned char)c >= 0x80) {
+            size_t start = i++;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_' ||
+                               line[i] == '$' || (unsigned char)line[i] >= 0x80)) {
+                i++;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+            size_t k = i;
+            while (k < len && (line[k] == ' ' || line[k] == '\t')) {
+                k++;
+            }
+            int call = (k < len && line[k] == '(');
+            int member = (start > 0 && line[start - 1] == '.');
+
+            int color;
+            if (js_expect == 'f') {
+                color = COL_FUNCTION;              /* function name */
+            } else if (js_expect == 't' && !WORD_IN(js_keywords, w, n)) {
+                color = COL_TYPE;                  /* class / extends / new Name */
+            } else if (!member && WORD_IN(js_control, w, n)) {
+                color = COL_CONTROL;
+            } else if (!member && WORD_IN(js_keywords, w, n)) {
+                color = COL_KEYWORD;
+            } else if (!member && WORD_IN(js_types, w, n)) {
+                color = COL_TYPE;
+            } else if (call) {
+                color = COL_FUNCTION;
+            } else if (is_constant_name(w, n)) {
+                color = COL_CONSTANT;
+            } else {
+                color = COL_VARIABLE;
+            }
+
+            js_expect = 0;
+            if (!member) {
+                if (n == 8 && strncmp(w, "function", 8) == 0) {
+                    js_expect = 'f';
+                } else if ((n == 5 && strncmp(w, "class", 5) == 0) ||
+                           (n == 7 && strncmp(w, "extends", 7) == 0) ||
+                           (n == 3 && strncmp(w, "new", 3) == 0)) {
+                    js_expect = 't';
+                }
+            }
+            regex_ok = !member && WORD_IN(js_regex_after, w, n);
+            print_token(colored, color, w, n);
+            continue;
+        }
+
+        /* Number: 42, 1_000, 0xFF, 0b101, 0o17, 3.14, .5, 1e-3, 10n. */
+        if (isdigit((unsigned char)c) ||
+            (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1]))) {
+            size_t start = i;
+            int hex = (c == '0' && i + 1 < len && (line[i + 1] == 'x' || line[i + 1] == 'X'));
+            while (i < len) {
+                char d = line[i];
+                if (isalnum((unsigned char)d) || d == '.' || d == '_') {
+                    i++;
+                } else if ((d == '+' || d == '-') && !hex &&
+                           (line[i - 1] == 'e' || line[i - 1] == 'E')) {
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            print_token(colored, COL_NUMBER, line + start, i - start);
+            regex_ok = 0;
+            js_expect = 0;
+            continue;
+        }
+
+        /* Arrow function: => in blue. */
+        if (c == '=' && i + 1 < len && line[i + 1] == '>') {
+            print_token(colored, COL_KEYWORD, line + i, 2);
+            i += 2;
+            regex_ok = 1;
+            js_expect = 0;
+            continue;
+        }
+
+        /* Run of operators and punctuation. */
+        {
+            size_t start = i;
+            while (i < len) {
+                char d = line[i];
+                if (d == ' ' || d == '\t' || d == '"' || d == '\'' || d == '`' ||
+                    d == '_' || d == '$' || d == '#' || isalnum((unsigned char)d) ||
+                    !ispunct((unsigned char)d)) {
+                    break;
+                }
+                if (d == '/' && i > start) {
+                    break; /* a comment or regex may start here */
+                }
+                if (d == '=' && i + 1 < len && line[i + 1] == '>' && i > start) {
+                    break;
+                }
+                i++;
+                if (d == '/') {
+                    break;
+                }
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            /* After ")" or "]" a '/' divides; after other punctuation it
+               starts a regular expression. */
+            char last = line[i - 1];
+            regex_ok = (last != ')' && last != ']' && last != '/');
+            if (last == '.') {
+                regex_ok = 0;
+            }
+            js_expect = 0;
+            print_token(colored, COL_PUNCT, line + start, i - start);
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -1068,6 +1441,9 @@ static const struct Language {
     { ".py",  "Python", colorize_py, colorize_py_reset },
     { ".pyw", "Python", colorize_py, colorize_py_reset },
     { ".pyi", "Python", colorize_py, colorize_py_reset },
+    { ".js",  "JavaScript", colorize_js, colorize_js_reset },
+    { ".mjs", "JavaScript", colorize_js, colorize_js_reset },
+    { ".cjs", "JavaScript", colorize_js, colorize_js_reset },
 };
 
 /* Returns the language matching the file extension, or NULL. */

@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.5.0] - 2026-12-29
+
+### Added
+
+- JavaScript syntax highlighting for `.js`, `.mjs` and `.cjs` files, in the VS Code *Dark+* colors: keywords, built-in objects, `function` / `class` / `new` names, calls, `=>`, numbers (also `10n`), comments (also multi-line), strings with escapes, template literals over several lines with their `${...}` expressions, regular expression literals (new color 167, `#D16969`) told apart from divisions, and the `#!` line.
+
 ## [1.4.0] - 2026-12-29
 
 ### Added
@@ -54,6 +60,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.5.0]: https://github.com/Marco2303/wincat/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Marco2303/wincat/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Marco2303/wincat/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Marco2303/wincat/releases/tag/v1.2.0

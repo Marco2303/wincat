@@ -2,11 +2,11 @@
 
 <a href="README.md"><img src="docs/flags/gb.svg" width="20" height="14" alt="Bandiera del Regno Unito"> English</a>
 
-**wincat** è uno strumento a riga di comando per **Windows** che serve a revisionare uno o più file di testo direttamente nella console. Funziona come l'utility Unix `cat`: stampa a video ogni file, uno dopo l'altro, ed evidenzia la sintassi dei sorgenti C, C++ e Python con i colori del tema *Dark+* di Visual Studio Code.
+**wincat** è uno strumento a riga di comando per **Windows** che serve a revisionare uno o più file di testo direttamente nella console. Funziona come l'utility Unix `cat`: stampa a video ogni file, uno dopo l'altro, ed evidenzia la sintassi dei sorgenti C, C++, Python e JavaScript con i colori del tema *Dark+* di Visual Studio Code.
 
 L'eseguibile è distribuito come **`cat.exe`**: un unico file autonomo, senza installazione, senza DLL e senza file di configurazione.
 
-Versione attuale: **1.4.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
+Versione attuale: **1.5.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
 
 ![Pager di wincat in Windows PowerShell: quattro file C aperti in tab, con evidenziazione della sintassi](docs/screenshot-pager-tabs.png)
 
@@ -18,7 +18,7 @@ Versione attuale: **1.4.0** (vedi [CHANGELOG.md](CHANGELOG.md), in inglese).
 - Caratteri jolly nei nomi dei file (`cat *.c`, `cat src\*.h`), espansi dal programma stesso, quindi funzionano sia in cmd sia in PowerShell.
 - Pager integrato (`-l`) che funziona come `less` di Unix: scorrimento avanti e indietro, salto a una riga, ricerca con evidenziazione delle corrispondenze. Con più file, ogni file si apre in un proprio tab, in una barra in cima allo schermo.
 - Opzioni in stile Unix: numerazione delle righe, compressione delle righe vuote, fine riga e tabulazioni visibili, opzioni brevi combinabili, `--help` e `--version`.
-- Evidenziazione della sintassi per i file C e C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) e Python (`.py`, `.pyw`, `.pyi`) (estensione riconosciuta senza distinguere maiuscole e minuscole).
+- Evidenziazione della sintassi per i file C e C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`) e JavaScript (`.js`, `.mjs`, `.cjs`) (estensione riconosciuta senza distinguere maiuscole e minuscole).
 - Funziona sia in **PowerShell** sia in **cmd**: il programma attiva da solo il supporto ai colori ANSI nella console di Windows.
 - Output pulito quando viene rediretto: `cat file.c > out.txt` scrive testo semplice, senza codici di escape.
 - Un file che non si può leggere viene segnalato e saltato; gli altri file vengono stampati comunque.
@@ -254,6 +254,24 @@ Python usa la stessa tavolozza, applicata come fa il tema *Dark+* di VS Code con
 | Sequenze di escape | 180 | `\n`, `\x1b`, `\u00e8`, `{{` nelle f-string (non nelle stringhe raw) |
 | Numeri | 151 | `42`, `1_000`, `0xFF`, `1e-3`, `2j` |
 | Commenti | 65 | `# ...` |
+
+JavaScript usa la stessa tavolozza, più un colore per le espressioni regolari:
+
+| Elemento | Codice | Esempi |
+|----------|--------|--------|
+| Controllo del flusso, moduli | 175 | `if`, `for`, `return`, `import`, `export`, `from`, `await` |
+| Dichiarazioni, operatori a parola, costanti, freccia | 74 | `function`, `const`, `let`, `class`, `new`, `typeof`, `this`, `null`, `true`, `=>` |
+| Oggetti predefiniti, nomi di classe | 79 | `Object`, `Promise`, `JSON`, `Math`, `console`, `class Cache`, `new Error` |
+| Funzioni e chiamate | 187 | `function main`, `log(` |
+| Costanti | 75 | `MAX_SIZE` |
+| Stringhe, template literal (anche su più righe) | 174 | `'a'`, `"testo"`, `` `Ciao ${nome}` `` |
+| `${` `}` nei template literal | 74 | |
+| Sequenze di escape | 180 | `\n`, `\u{1F600}` |
+| Espressioni regolari | 167 (`#D16969`) | `/^\d+$/gi` |
+| Numeri | 151 | `42`, `0xFF`, `1_000`, `10n` |
+| Commenti | 65 | `// ...`, `/* ... */`, `#!/usr/bin/env node` |
+
+Una `/` viene letta come inizio di un'espressione regolare dove ci si aspetta un valore (dopo `(`, `=`, `,`, `return`...) e come divisione dopo un valore (`totale / numero`).
 
 I codici sono definiti in un unico `enum` all'inizio del colorizzatore in `src/wincat.c`, quindi la tavolozza si cambia in un solo punto.
 
