@@ -2,11 +2,11 @@
 
 <a href="README.it.md"><img src="docs/flags/it.svg" width="20" height="14" alt="Italian flag"> Italiano</a>
 
-**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C, C++, Python and JavaScript sources in the colors of the Visual Studio Code *Dark+* theme.
+**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C, C++, Python, JavaScript and Rust sources in the colors of the Visual Studio Code *Dark+* theme.
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
 
-Current version: **1.5.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **1.6.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ![wincat pager in Windows PowerShell: four C files open in tabs, with syntax highlighting](docs/screenshot-pager-tabs.png)
 
@@ -18,7 +18,7 @@ Current version: **1.5.0** (see [CHANGELOG.md](CHANGELOG.md)).
 - Wildcards in file names (`cat *.c`, `cat src\*.h`), expanded by the program itself, so they work in both cmd and PowerShell.
 - Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches. With several files, each file opens in its own tab, in a tab bar at the top of the screen.
 - Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
-- Syntax highlighting for C and C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`) and JavaScript (`.js`, `.mjs`, `.cjs`) files (extension matched case-insensitively).
+- Syntax highlighting for C and C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`), JavaScript (`.js`, `.mjs`, `.cjs`) and Rust (`.rs`) files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
 - Clean output when redirected: `cat file.c > out.txt` writes plain text, with no escape codes.
 - A file that cannot be read is reported and skipped; the other files are still printed.
@@ -272,6 +272,21 @@ JavaScript uses the same palette, plus one color for regular expressions:
 | Comments | 65 | `// ...`, `/* ... */`, `#!/usr/bin/env node` |
 
 A `/` is read as the start of a regular expression where a value is expected (after `(`, `=`, `,`, `return`...) and as a division after a value (`total / count`).
+
+Rust uses the same palette:
+
+| Token | Code | Examples |
+|-------|------|----------|
+| Control flow, attributes | 175 | `if`, `match`, `for`, `loop`, `return`, `#[derive(Debug)]`, `#![allow(...)]` |
+| Other keywords, lifetimes | 74 | `fn`, `let`, `mut`, `struct`, `impl`, `pub`, `use`, `as`, `true`, `'a`, `'static` |
+| Types (primitive, standard, any CamelCase name) | 79 | `i32`, `str`, `String`, `Vec`, `Option`, `Self`, `Some`, `None` |
+| Functions, calls, macros | 187 | `fn new`, `Vec::new(`, `println!`, `vec!` |
+| Constants | 75 | `MAX_LEN` |
+| Strings and chars (also over several lines) | 174 | `"text"`, `'x'`, `b"bytes"`, `r#"raw "quoted""#` |
+| String prefixes | 74 | `b`, `c`, `r#` |
+| Escape sequences (not in raw strings) | 180 | `\n`, `\x7f`, `\u{e8}` |
+| Numbers, with suffixes | 151 | `1_000`, `0xFF_u8`, `2.5f64` (in `0..10` the dots are a range) |
+| Comments | 65 | `// ...`, `/// ...`, `//! ...`, `/* /* nested */ */` |
 
 The codes are defined in a single `enum` at the top of the colorizer in `src/wincat.c`, so the palette can be changed in one place.
 

@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.6.0] - 2026-12-29
+
+### Added
+
+- Rust syntax highlighting for `.rs` files, in the VS Code *Dark+* colors: keywords, attributes `#[...]`, lifetimes told apart from char literals, primitive and standard types and CamelCase names, `fn` names, calls and macros (`println!`), numbers with suffixes (ranges such as `0..10` kept apart), strings over several lines, byte / C / raw strings (`r#"..."#`), escape sequences, and comments including nested block comments.
+
 ## [1.5.0] - 2026-12-29
 
 ### Added
@@ -60,6 +66,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.6.0]: https://github.com/Marco2303/wincat/releases/tag/v1.6.0
 [1.5.0]: https://github.com/Marco2303/wincat/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Marco2303/wincat/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Marco2303/wincat/releases/tag/v1.3.0

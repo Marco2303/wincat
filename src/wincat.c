@@ -1,7 +1,7 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
- *          in the console, with syntax highlighting for C, C++, Python and
- *          JavaScript sources.
+ *          in the console, with syntax highlighting for C, C++, Python,
+ *          JavaScript and Rust sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -57,7 +57,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.5.0"
+#define WINCAT_VERSION  "1.6.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -92,7 +92,8 @@ static void print_help(void)
 "Usage: " PROGRAM_NAME " [OPTION]... FILE...\n"
 "Print the contents of one or more FILEs to standard output, one after the\n"
 "other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp),\n"
-"Python (.py, .pyw, .pyi) and JavaScript (.js, .mjs, .cjs) sources.\n"
+"Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs) and Rust (.rs)\n"
+"sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -1410,6 +1411,408 @@ static void colorize_js(const char *line, size_t len, int colored)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * Rust (.rs)
+ *
+ * Same palette, mapped the way VS Code Dark+ colors Rust:
+ *   - control flow (if, match, for, loop, return...) purple, and attributes
+ *     #[...] / #![...] purple too, like C preprocessor directives;
+ *   - other keywords (fn, let, mut, struct, impl, pub, use...), true /
+ *     false, self and lifetimes ('a, 'static) blue;
+ *   - primitive and standard types (i32, str, String, Vec, Option...),
+ *     Self, Some / None / Ok / Err and every CamelCase name teal;
+ *   - the name after "fn", calls and macros (println!, vec!) yellow;
+ *   - strings "..." (also over several lines), byte and C strings b"..."
+ *     c"...", raw strings r"..." r#"..."#, chars 'x' '\n' b'x', with
+ *     escape sequences; numbers with suffixes (1_000u32, 2.5f64);
+ *     comments // /// //! and nested block comments.
+ * An open string or block comment is carried over to the next line.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow (purple in Dark+). */
+static const char *const rs_control[] = {
+    "if", "else", "match", "for", "while", "loop", "break", "continue",
+    "return", "in", "yield"
+};
+
+/* Other keywords (blue in Dark+). */
+static const char *const rs_keywords[] = {
+    "fn", "let", "mut", "const", "static", "struct", "enum", "trait",
+    "impl", "type", "pub", "use", "mod", "crate", "super", "self", "where",
+    "unsafe", "extern", "ref", "move", "dyn", "async", "await", "as",
+    "true", "false", "union", "macro_rules"
+};
+
+/* Primitive and common standard types (teal in Dark+). */
+static const char *const rs_types[] = {
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64",
+    "u128", "usize", "f32", "f64", "bool", "char", "str"
+};
+
+static int rs_comment_depth; /* open (nested) block comments */
+static int rs_string;        /* 0 none, 1 "..." string, 2 raw string open */
+static int rs_raw_hashes;    /* number of # of the open raw string */
+static int rs_expect;        /* 'f' after fn */
+
+static void colorize_rs_reset(void)
+{
+    rs_comment_depth = 0;
+    rs_string = 0;
+    rs_raw_hashes = 0;
+    rs_expect = 0;
+}
+
+/*
+ * Prints a (possibly nested) block comment from line[*i]; rs_comment_depth
+ * counts the comments still open, including the one starting here.
+ */
+static void print_rs_comment(const char *line, size_t len, size_t *i, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    while (j < len && rs_comment_depth > 0) {
+        if (line[j] == '/' && j + 1 < len && line[j + 1] == '*') {
+            rs_comment_depth++;
+            j += 2;
+        } else if (line[j] == '*' && j + 1 < len && line[j + 1] == '/') {
+            rs_comment_depth--;
+            j += 2;
+        } else {
+            j++;
+        }
+    }
+    print_token(colored, COL_COMMENT, line + start, j - start);
+    *i = j;
+}
+
+/* Prints an escape sequence starting at the backslash line[*j]. */
+static void print_rs_escape(const char *line, size_t len, size_t *j, int colored)
+{
+    size_t esc = *j;
+    size_t k = esc + 2;
+    if (k > len) {
+        k = len;
+    }
+    char kind = line[esc + 1 < len ? esc + 1 : esc];
+    if (kind == 'x') {
+        for (int n = 0; n < 2 && k < len && isxdigit((unsigned char)line[k]); n++) {
+            k++;
+        }
+    } else if (kind == 'u' && k < len && line[k] == '{') {
+        while (k < len && line[k] != '}') {
+            k++;
+        }
+        if (k < len) {
+            k++;
+        }
+    }
+    print_token(colored, COL_ESCAPE, line + esc, k - esc);
+    *j = k;
+}
+
+/*
+ * Prints the body of a string from line[*i] up to and including its end:
+ * '"' for a normal string, '"' followed by rs_raw_hashes '#' for a raw one.
+ * Returns 1 if the string was closed on this line.
+ */
+static int print_rs_string(const char *line, size_t len, size_t *i, int raw, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    while (j < len) {
+        if (line[j] == '"') {
+            size_t h = 0;
+            while (raw && h < (size_t)rs_raw_hashes && j + 1 + h < len && line[j + 1 + h] == '#') {
+                h++;
+            }
+            if (!raw || h == (size_t)rs_raw_hashes) {
+                j += 1 + h;
+                print_token(colored, COL_STRING, line + start, j - start);
+                *i = j;
+                return 1;
+            }
+        }
+        if (!raw && line[j] == '\\' && j + 1 < len) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            print_rs_escape(line, len, &j, colored);
+            start = j;
+            continue;
+        }
+        j++;
+    }
+    print_token(colored, COL_STRING, line + start, len - start);
+    *i = len;
+    return 0;
+}
+
+/*
+ * Length of a char literal starting at the quote line[i] ('x', '\n',
+ * '\u{e8}', 'è'), or 0 if the quote starts a lifetime such as 'a.
+ */
+static size_t rs_char_length(const char *line, size_t len, size_t i)
+{
+    size_t j = i + 1;
+    if (j >= len) {
+        return 0;
+    }
+    if (line[j] == '\\') {
+        j += 2;
+        while (j < len && line[j] != '\'' && j - i < 12) {
+            j++;
+        }
+        return (j < len && line[j] == '\'') ? j + 1 - i : 0;
+    }
+    /* One character (1 to 4 UTF-8 bytes) followed by the closing quote. */
+    size_t n = 1;
+    unsigned char c = (unsigned char)line[j];
+    if (c >= 0xF0) {
+        n = 4;
+    } else if (c >= 0xE0) {
+        n = 3;
+    } else if (c >= 0xC0) {
+        n = 2;
+    }
+    return (j + n < len && line[j + n] == '\'') ? n + 2 : 0;
+}
+
+static void colorize_rs(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+
+    if (rs_comment_depth > 0) {
+        print_rs_comment(line, len, &i, colored);
+    } else if (rs_string != 0) {
+        if (print_rs_string(line, len, &i, rs_string == 2, colored)) {
+            rs_string = 0;
+        }
+    }
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* Comments: //, ///, //! and nested block comments. */
+        if (c == '/' && i + 1 < len && line[i + 1] == '/') {
+            print_token(colored, COL_COMMENT, line + i, len - i);
+            break;
+        }
+        if (c == '/' && i + 1 < len && line[i + 1] == '*') {
+            rs_comment_depth = 1;
+            size_t start = i;
+            i += 2;
+            print_token(colored, COL_COMMENT, line + start, 2);
+            print_rs_comment(line, len, &i, colored);
+            continue;
+        }
+
+        /* Attribute: #[...] or #![...], up to the matching bracket. */
+        if (c == '#' && i + 1 < len && (line[i + 1] == '[' || line[i + 1] == '!')) {
+            size_t start = i;
+            size_t j = i + 1;
+            if (line[j] == '!') {
+                j++;
+            }
+            if (j < len && line[j] == '[') {
+                int depth = 0;
+                while (j < len) {
+                    if (line[j] == '[') {
+                        depth++;
+                    } else if (line[j] == ']' && --depth == 0) {
+                        j++;
+                        break;
+                    }
+                    j++;
+                }
+                print_token(colored, COL_CONTROL, line + start, j - start);
+                i = j;
+                continue;
+            }
+        }
+
+        /* String prefixes: b"..", c"..", r"..", r#".."#, br"..", b'x'. */
+        {
+            size_t p = i;
+            int raw = 0;
+            if (p < len && (line[p] == 'b' || line[p] == 'c')) {
+                p++;
+            }
+            if (p < len && line[p] == 'r') {
+                raw = 1;
+                p++;
+            }
+            size_t hashes = 0;
+            while (raw && p < len && line[p] == '#') {
+                hashes++;
+                p++;
+            }
+            int is_string = (p < len && line[p] == '"') && (p > i || c == '"');
+            int is_byte_char = (c == 'b' && p == i + 1 && p < len && line[p] == '\'');
+            if (is_string) {
+                print_token(colored, COL_KEYWORD, line + i, p - i);  /* prefix */
+                print_token(colored, COL_STRING, line + p, 1);       /* quote */
+                i = p + 1;
+                rs_raw_hashes = (int)hashes;
+                if (!print_rs_string(line, len, &i, raw, colored)) {
+                    rs_string = raw ? 2 : 1;
+                }
+                rs_expect = 0;
+                continue;
+            }
+            if (is_byte_char) {
+                size_t n = rs_char_length(line, len, p);
+                if (n > 0) {
+                    print_token(colored, COL_KEYWORD, line + i, 1);
+                    size_t j = p;
+                    size_t start = j;
+                    if (line[j + 1] == '\\') {
+                        print_token(colored, COL_STRING, line + j, 1);
+                        j++;
+                        print_rs_escape(line, len, &j, colored);
+                        start = j;
+                    }
+                    print_token(colored, COL_STRING, line + start, p + n - start);
+                    i = p + n;
+                    continue;
+                }
+            }
+        }
+
+        /* Char literal or lifetime. */
+        if (c == '\'') {
+            size_t n = rs_char_length(line, len, i);
+            if (n > 0) {
+                size_t j = i;
+                if (line[i + 1] == '\\') {
+                    print_token(colored, COL_STRING, line + i, 1);
+                    j = i + 1;
+                    print_rs_escape(line, len, &j, colored);
+                    print_token(colored, COL_STRING, line + j, i + n - j);
+                } else {
+                    print_token(colored, COL_STRING, line + i, n);
+                }
+                i += n;
+                continue;
+            }
+            size_t start = i++;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_')) {
+                i++;
+            }
+            print_token(colored, COL_KEYWORD, line + start, i - start); /* 'a */
+            continue;
+        }
+
+        /* Identifier, keyword, type or macro. */
+        if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80) {
+            size_t start = i;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_' ||
+                               (unsigned char)line[i] >= 0x80)) {
+                i++;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+
+            /* Raw identifier r#name: shown as a plain name. */
+            if (n == 1 && w[0] == 'r' && i + 1 < len && line[i] == '#' &&
+                (isalpha((unsigned char)line[i + 1]) || line[i + 1] == '_')) {
+                i++;
+                while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '_')) {
+                    i++;
+                }
+                print_token(colored, COL_VARIABLE, w, i - start);
+                continue;
+            }
+
+            int is_macro = (i < len && line[i] == '!' && !(i + 1 < len && line[i + 1] == '='));
+            size_t k = i;
+            while (k < len && (line[k] == ' ' || line[k] == '\t')) {
+                k++;
+            }
+            int call = (k < len && line[k] == '(');
+            int generic_call = (k + 1 < len && line[k] == ':' && line[k + 1] == ':' &&
+                                k + 2 < len && line[k + 2] == '<');
+
+            int color;
+            if (rs_expect == 'f') {
+                color = COL_FUNCTION;
+            } else if (is_macro) {
+                color = COL_FUNCTION;
+                i++; /* include the '!' */
+                n++;
+            } else if (WORD_IN(rs_control, w, n)) {
+                color = COL_CONTROL;
+            } else if (WORD_IN(rs_keywords, w, n)) {
+                color = COL_KEYWORD;
+            } else if (WORD_IN(rs_types, w, n)) {
+                color = COL_TYPE;
+            } else if (is_constant_name(w, n)) {
+                color = COL_CONSTANT;
+            } else if (isupper((unsigned char)w[0])) {
+                color = COL_TYPE;     /* CamelCase: types, traits, variants */
+            } else if (call || generic_call) {
+                color = COL_FUNCTION;
+            } else {
+                color = COL_VARIABLE;
+            }
+            rs_expect = (n == 2 && strncmp(w, "fn", 2) == 0) ? 'f' : 0;
+            print_token(colored, color, w, n);
+            continue;
+        }
+        rs_expect = 0;
+
+        /* Number: 42, 1_000u32, 0xFF_u8, 0b1010, 0o17, 2.5f64, 1e-3.
+           "1..10" is a range: the dots are not part of the number. */
+        if (isdigit((unsigned char)c)) {
+            size_t start = i;
+            int hex = (c == '0' && i + 1 < len && (line[i + 1] == 'x' || line[i + 1] == 'X'));
+            int dot = 0;
+            while (i < len) {
+                char d = line[i];
+                if (isalnum((unsigned char)d) || d == '_') {
+                    i++;
+                } else if (d == '.' && !dot && !hex && i + 1 < len &&
+                           isdigit((unsigned char)line[i + 1])) {
+                    dot = 1;
+                    i++;
+                } else if ((d == '+' || d == '-') && !hex &&
+                           (line[i - 1] == 'e' || line[i - 1] == 'E')) {
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            print_token(colored, COL_NUMBER, line + start, i - start);
+            continue;
+        }
+
+        /* Run of operators and punctuation. */
+        {
+            size_t start = i;
+            while (i < len) {
+                char d = line[i];
+                if (d == ' ' || d == '\t' || d == '"' || d == '\'' || d == '_' ||
+                    d == '#' || isalnum((unsigned char)d) || !ispunct((unsigned char)d)) {
+                    break;
+                }
+                if (d == '/' && i + 1 < len && (line[i + 1] == '/' || line[i + 1] == '*')) {
+                    break;
+                }
+                i++;
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            print_token(colored, COL_PUNCT, line + start, i - start);
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -1444,6 +1847,7 @@ static const struct Language {
     { ".js",  "JavaScript", colorize_js, colorize_js_reset },
     { ".mjs", "JavaScript", colorize_js, colorize_js_reset },
     { ".cjs", "JavaScript", colorize_js, colorize_js_reset },
+    { ".rs",  "Rust",   colorize_rs, colorize_rs_reset },
 };
 
 /* Returns the language matching the file extension, or NULL. */
