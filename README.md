@@ -2,11 +2,11 @@
 
 <a href="README.it.md"><img src="docs/flags/it.svg" width="20" height="14" alt="Italian flag"> Italiano</a>
 
-**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C, C++, C#, Go, Python, JavaScript, Rust, PowerShell and batch sources in the colors of the Visual Studio Code *Dark+* theme.
+**wincat** is a command-line tool for **Windows** for reviewing one or more text files directly in the console. It works like the Unix `cat` utility: it prints each file to the screen, one after the other, and it also highlights the syntax of C, C++, C#, Go, Python, JavaScript, Rust, PowerShell, batch, HTML, CSS and PHP sources in the colors of the Visual Studio Code *Dark+* theme.
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
 
-Current version: **1.10.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **1.11.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ![wincat pager in Windows PowerShell: four C files open in tabs, with syntax highlighting](docs/screenshot-pager-tabs.png)
 
@@ -18,7 +18,7 @@ Current version: **1.10.0** (see [CHANGELOG.md](CHANGELOG.md)).
 - Wildcards in file names (`cat *.c`, `cat src\*.h`), expanded by the program itself, so they work in both cmd and PowerShell.
 - Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches. With several files, each file opens in its own tab, in a tab bar at the top of the screen.
 - Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
-- Syntax highlighting for C and C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`), JavaScript (`.js`, `.mjs`, `.cjs`), Rust (`.rs`), PowerShell (`.ps1`, `.psm1`, `.psd1`), batch (`.bat`, `.cmd`), C# (`.cs`, `.csx`) and Go (`.go`) files (extension matched case-insensitively).
+- Syntax highlighting for C and C++ (`.c`, `.h`, `.cpp`, `.cc`, `.cxx`, `.hpp`) Python (`.py`, `.pyw`, `.pyi`), JavaScript (`.js`, `.mjs`, `.cjs`), Rust (`.rs`), PowerShell (`.ps1`, `.psm1`, `.psd1`), batch (`.bat`, `.cmd`), C# (`.cs`, `.csx`), Go (`.go`), HTML (`.html`, `.htm`), CSS (`.css`) and PHP (`.php`, `.phtml`) files (extension matched case-insensitively).
 - Works in both **PowerShell** and **cmd**: the program enables ANSI color support in the Windows console by itself.
 - Clean output when redirected: `cat file.c > out.txt` writes plain text, with no escape codes.
 - A file that cannot be read is reported and skipped; the other files are still printed.
@@ -347,6 +347,44 @@ Go (`.go`) uses the same palette:
 | Escape sequences | 180 | `\n`, `\t`, `\u00e8` |
 | Numbers | 151 | `1_000`, `0xFF`, `0b1010`, `2.5e-3`, `2i` |
 | Comments | 65 | `// ...`, `/* ... */` (also multi-line) |
+
+HTML (`.html`, `.htm`), CSS (`.css`) and PHP (`.php`, `.phtml`) work together: in an HTML file the content of `<style>` is colored as CSS and the content of `<script>` as JavaScript; a PHP file is HTML with PHP code between `<?php` (or `<?=`) and `?>`, so all four languages are colored in the same file, also when PHP is inside an attribute (`href="<?= $url ?>"`).
+
+| HTML | Code | Examples |
+|------|------|----------|
+| Tag brackets | 244 (`#808080`) | `<`, `>`, `</`, `/>` |
+| Tag names, entities | 74 | `div`, `!DOCTYPE`, `&amp;`, `&#160;` |
+| Attribute names | 117 | `class`, `href`, `data-id` |
+| Attribute values | 174 | `"main"`, `42` |
+| Comments (also multi-line) | 65 | `<!-- ... -->` |
+
+| CSS | Code | Examples |
+|-----|------|----------|
+| Selectors | 180 (`#D7BA7D`) | `body`, `.card`, `#main`, `:hover`, `::before` |
+| At-rules | 175 | `@media`, `@import`, `@keyframes` |
+| Property names, custom properties | 117 | `color`, `margin`, `--gap`, `max-width` in `@media` |
+| Values, colors, strings | 174 | `auto`, `none`, `#ff8800`, `"Segoe UI"` |
+| Numbers with units | 151 | `0`, `1.5em`, `-2px`, `50%` |
+| Functions | 187 | `rgb(`, `calc(`, `var(`, `url(` |
+| `!important`, `and` / `not` in at-rules | 74 | |
+| Comments (also multi-line) | 65 | `/* ... */` |
+
+| PHP | Code | Examples |
+|-----|------|----------|
+| `<?php`, `<?=`, `?>` | 74 | |
+| Control flow, file inclusion | 175 | `if`, `foreach`, `match`, `return`, `require_once` |
+| Other keywords, types, constants, `$this` | 74 | `function`, `class`, `public`, `new`, `echo`, `array`, `string`, `null`, `self` |
+| Variables, properties | 117 | `$user`, `$this->items` |
+| Functions, methods, calls | 187 | `function index`, `strtoupper(`, `->render(` |
+| Class names, namespaces | 79 | `class HomeController`, `extends BaseController`, `User::find`, `App\Models\User`, `#[Route]` |
+| Constants | 75 | `MAX_ITEMS`, `self::MAX_ITEMS` |
+| Strings, heredoc / nowdoc (also over several lines) | 174 | `'text'`, `"Hello $name"`, `<<<HTML ... HTML;` |
+| Interpolation in `"..."` and heredoc | 117 / 74 | `$id`, `{$user->name}` |
+| Escape sequences | 180 | `\n`, `\'` |
+| Numbers | 151 | `42`, `1_000`, `0xFF` |
+| Comments | 65 | `// ...`, `# ...`, `/* ... */` (also multi-line) |
+
+PHP keywords are recognized in any case (`FOREACH`, `foreach`), as in PHP itself.
 
 The codes are defined in a single `enum` at the top of the colorizer in `src/wincat.c`, so the palette can be changed in one place.
 

@@ -1,8 +1,8 @@
 /*
  * wincat - a Windows command-line tool for reviewing one or more text files
  *          in the console, with syntax highlighting for C, C++, Python,
- *          JavaScript, Rust, PowerShell, batch (.bat / .cmd), C# and Go
- *          sources.
+ *          JavaScript, Rust, PowerShell, batch (.bat / .cmd), C#, Go, HTML,
+ *          CSS and PHP sources.
  *          The executable is distributed as cat.exe.
  *
  * Author:  Marco Tosti
@@ -59,7 +59,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.10.0"
+#define WINCAT_VERSION  "1.11.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -95,8 +95,8 @@ static void print_help(void)
 "Print the contents of one or more FILEs to standard output, one after the\n"
 "other, with syntax highlighting for C/C++ (.c, .h, .cpp, .cc, .cxx, .hpp),\n"
 "Python (.py, .pyw, .pyi), JavaScript (.js, .mjs, .cjs), Rust (.rs),\n"
-"PowerShell (.ps1, .psm1, .psd1), batch (.bat, .cmd), C# (.cs, .csx) and\n"
-"Go (.go) sources.\n"
+"PowerShell (.ps1, .psm1, .psd1), batch (.bat, .cmd), C# (.cs, .csx),\n"
+"Go (.go), HTML (.html, .htm), CSS (.css) and PHP (.php, .phtml) sources.\n"
 "Each file is preceded by a header line showing its path.\n"
 "\n"
 "When FILE is -, read standard input.\n"
@@ -406,7 +406,9 @@ enum {
     COL_NUMBER   = 151, /* #B5CEA8  42, 0x1F, 3.14f                     */
     COL_COMMENT  = 65,  /* #6A9955  comments                            */
     COL_PUNCT    = 252, /* #D4D4D4  operators and punctuation           */
-    COL_REGEX    = 167  /* #D16969  regular expressions (JavaScript)    */
+    COL_REGEX    = 167, /* #D16969  regular expressions (JavaScript)    */
+    COL_TAG      = 244, /* #808080  HTML tag brackets < > </ />         */
+    COL_SELECTOR = 180  /* #D7BA7D  CSS selectors (.class, #id, tag)    */
 };
 
 /* Control-flow keywords (purple in Dark+). */
@@ -3159,6 +3161,867 @@ static void colorize_go(const char *line, size_t len, int colored)
     }
 }
 
+/* ------------------------------------------------------------------------
+ * CSS (.css)
+ *
+ * Colors as in VS Code Dark+:
+ *   - selectors (tags, .classes, #ids, :hover, ::before) gold;
+ *   - at-rules (@media, @import, @keyframes) purple;
+ *   - property names (color, --custom) light blue;
+ *   - values orange, numbers with units (10px, 1.5em, 50%) light green,
+ *     functions (rgb(, var(, calc() yellow, !important blue;
+ *   - strings orange, comments green (also over several lines).
+ * The colorizer keeps track of the { } blocks, so it knows whether a name
+ * is a selector or a property, also inside @media blocks.
+ * ---------------------------------------------------------------------- */
+
+/* At-rules whose block contains rules (selectors), not declarations. */
+static const char *const css_rule_blocks[] = {
+    "media", "supports", "container", "layer", "document", "scope",
+    "keyframes", "-webkit-keyframes", "starting-style"
+};
+
+static int css_in_comment;          /* a block comment is open */
+static int css_depth;               /* nesting depth of { } blocks */
+static unsigned char css_decl[64];  /* block at depth d holds declarations */
+static int css_in_value;            /* after "property:" until ";" */
+static int css_next_rules;          /* the next { opens a block of rules */
+static int css_in_prelude;          /* after an at-rule, until { or ; */
+
+static void colorize_css_reset(void)
+{
+    css_in_comment = 0;
+    css_depth = 0;
+    css_in_value = 0;
+    css_next_rules = 0;
+    css_in_prelude = 0;
+}
+
+static int css_name_char(char c)
+{
+    return isalnum((unsigned char)c) || c == '-' || c == '_' || (unsigned char)c >= 0x80;
+}
+
+static void colorize_css(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+
+    if (css_in_comment) {
+        css_in_comment = !print_block_comment(line, len, &i, 0, colored);
+    }
+
+    while (i < len) {
+        char c = line[i];
+        int in_decl = css_depth > 0 && css_decl[css_depth < 64 ? css_depth : 63];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+        if (c == '/' && i + 1 < len && line[i + 1] == '*') {
+            css_in_comment = !print_block_comment(line, len, &i, 2, colored);
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            print_literal(line, len, &i, colored);
+            continue;
+        }
+        if (c == '{') {
+            print_token(colored, COL_PUNCT, line + i, 1);
+            i++;
+            css_depth++;
+            if (css_depth < 64) {
+                css_decl[css_depth] = !css_next_rules;
+            }
+            css_next_rules = 0;
+            css_in_value = 0;
+            css_in_prelude = 0;
+            continue;
+        }
+        if (c == '}') {
+            print_token(colored, COL_PUNCT, line + i, 1);
+            i++;
+            if (css_depth > 0) {
+                css_depth--;
+            }
+            css_in_value = 0;
+            continue;
+        }
+
+        /* At-rule: @media, @import, @font-face... */
+        if (c == '@') {
+            size_t start = i++;
+            while (i < len && css_name_char(line[i])) {
+                i++;
+            }
+            css_next_rules = word_in_ci(css_rule_blocks, sizeof(css_rule_blocks) / sizeof(css_rule_blocks[0]),
+                                        line + start + 1, i - start - 1);
+            print_token(colored, COL_CONTROL, line + start, i - start);
+            css_in_prelude = 1;
+            continue;
+        }
+
+        /* At-rule prelude: @media screen and (max-width: 600px), @import url(...). */
+        if (css_in_prelude) {
+            if (c == ';') {
+                css_in_prelude = 0;
+                css_next_rules = 0;
+                print_token(colored, COL_PUNCT, line + i, 1);
+                i++;
+                continue;
+            }
+            if (isdigit((unsigned char)c) || (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1]))) {
+                size_t start = i++;
+                while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '.' || line[i] == '%')) {
+                    i++;
+                }
+                print_token(colored, COL_NUMBER, line + start, i - start);
+                continue;
+            }
+            if (css_name_char(c) && !(c == '-' && !(i + 1 < len && css_name_char(line[i + 1])))) {
+                static const char *const logic[] = { "and", "not", "only", "or" };
+                size_t start = i;
+                while (i < len && css_name_char(line[i])) {
+                    i++;
+                }
+                size_t n = i - start;
+                int color = (i < len && line[i] == '(') ? COL_FUNCTION :
+                            (i < len && line[i] == ':') ? COL_VARIABLE :
+                            word_in_ci(logic, 4, line + start, n) ? COL_KEYWORD : COL_STRING;
+                print_token(colored, color, line + start, n);
+                continue;
+            }
+            print_token(colored, COL_PUNCT, line + i, 1);
+            i++;
+            continue;
+        }
+
+        if (in_decl) {
+            if (!css_in_value) {
+                /* Property name, up to the ':'. */
+                if (css_name_char(c)) {
+                    size_t start = i;
+                    while (i < len && css_name_char(line[i])) {
+                        i++;
+                    }
+                    print_token(colored, COL_VARIABLE, line + start, i - start);
+                    continue;
+                }
+                if (c == ':') {
+                    css_in_value = 1;
+                }
+                if (c == ';') {
+                    css_in_value = 0;
+                }
+                print_token(colored, COL_PUNCT, line + i, 1);
+                i++;
+                continue;
+            }
+
+            /* Value. */
+            if (c == ';') {
+                css_in_value = 0;
+                print_token(colored, COL_PUNCT, line + i, 1);
+                i++;
+                continue;
+            }
+            if (c == '!' ) {
+                size_t start = i++;
+                while (i < len && isalpha((unsigned char)line[i])) {
+                    i++;
+                }
+                print_token(colored, COL_KEYWORD, line + start, i - start);  /* !important */
+                continue;
+            }
+            if (c == '#' && i + 1 < len && isxdigit((unsigned char)line[i + 1])) {
+                size_t start = i++;
+                while (i < len && isalnum((unsigned char)line[i])) {
+                    i++;
+                }
+                print_token(colored, COL_STRING, line + start, i - start);   /* #ff8800 */
+                continue;
+            }
+            if (isdigit((unsigned char)c) || (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1])) ||
+                ((c == '-' || c == '+') && i + 1 < len &&
+                 (isdigit((unsigned char)line[i + 1]) || line[i + 1] == '.'))) {
+                size_t start = i++;
+                while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '.' || line[i] == '%')) {
+                    i++;
+                }
+                print_token(colored, COL_NUMBER, line + start, i - start);   /* 10px 50% */
+                continue;
+            }
+            if (css_name_char(c)) {
+                size_t start = i;
+                while (i < len && css_name_char(line[i])) {
+                    i++;
+                }
+                size_t n = i - start;
+                if (i < len && line[i] == '(') {
+                    print_token(colored, COL_FUNCTION, line + start, n);
+                    /* url(...) without quotes: the address is a string. */
+                    if (n == 3 && _strnicmp(line + start, "url", 3) == 0 &&
+                        i + 1 < len && line[i + 1] != '"' && line[i + 1] != '\'') {
+                        print_token(colored, COL_PUNCT, line + i, 1);
+                        size_t a = ++i;
+                        while (i < len && line[i] != ')') {
+                            i++;
+                        }
+                        print_token(colored, COL_STRING, line + a, i - a);
+                    }
+                } else if (n > 2 && line[start] == '-' && line[start + 1] == '-') {
+                    print_token(colored, COL_VARIABLE, line + start, n);     /* var(--x) */
+                } else if (n == 1 && line[start] == '-') {
+                    print_token(colored, COL_PUNCT, line + start, n);        /* a - b */
+                } else {
+                    print_token(colored, COL_STRING, line + start, n);       /* bold, auto */
+                }
+                continue;
+            }
+            print_token(colored, COL_PUNCT, line + i, 1);
+            i++;
+            continue;
+        }
+
+        /* Selector (outside declaration blocks). */
+        if (c == '.' || c == '#' || c == ':' || css_name_char(c) || c == '*' || c == '&') {
+            size_t start = i++;
+            if (c == ':' && i < len && line[i] == ':') {
+                i++;
+            }
+            while (i < len && css_name_char(line[i])) {
+                i++;
+            }
+            /* Keyframe selectors such as 50% are numbers. */
+            if (isdigit((unsigned char)c)) {
+                while (i < len && (line[i] == '%' || line[i] == '.')) {
+                    i++;
+                }
+                print_token(colored, COL_NUMBER, line + start, i - start);
+            } else {
+                print_token(colored, COL_SELECTOR, line + start, i - start);
+            }
+            continue;
+        }
+        if (c == '[') {                 /* attribute selector [type="text"] */
+            print_token(colored, COL_PUNCT, line + i, 1);
+            size_t a = ++i;
+            while (i < len && css_name_char(line[i])) {
+                i++;
+            }
+            print_token(colored, COL_VARIABLE, line + a, i - a);
+            continue;
+        }
+        print_token(colored, COL_PUNCT, line + i, 1);
+        i++;
+    }
+}
+
+/* ------------------------------------------------------------------------
+ * HTML (.html, .htm)
+ *
+ * Colors as in VS Code Dark+: tag brackets < > / gray, tag names blue,
+ * attribute names light blue, attribute values orange, entities (&amp;)
+ * blue, comments green, text plain. The content of <script> elements is
+ * colored as JavaScript and the content of <style> elements as CSS.
+ * Tags, attribute values and comments may span several lines.
+ * ---------------------------------------------------------------------- */
+
+enum { HTML_TEXT, HTML_TAG, HTML_COMMENT, HTML_SCRIPT, HTML_STYLE };
+
+static int html_mode;          /* HTML_* */
+static char html_quote;        /* quote of an open attribute value, or 0 */
+static int html_after_tag;     /* HTML_SCRIPT / HTML_STYLE once the tag ends */
+
+static void colorize_html_reset(void)
+{
+    html_mode = HTML_TEXT;
+    html_quote = 0;
+    html_after_tag = HTML_TEXT;
+}
+
+/* Finds "</name" (any case) in line[from..len); returns its offset or len. */
+static size_t html_find_close(const char *line, size_t len, size_t from, const char *name)
+{
+    size_t n = strlen(name);
+    for (size_t k = from; k + 2 + n <= len; k++) {
+        if (line[k] == '<' && line[k + 1] == '/' && _strnicmp(line + k + 2, name, n) == 0) {
+            return k;
+        }
+    }
+    return len;
+}
+
+static void colorize_html(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+
+    while (i < len) {
+        char c = line[i];
+
+        /* Inside <script> or <style>: color the content as JS or CSS. */
+        if (html_mode == HTML_SCRIPT || html_mode == HTML_STYLE) {
+            size_t end = html_find_close(line, len, i, html_mode == HTML_SCRIPT ? "script" : "style");
+            if (html_mode == HTML_SCRIPT) {
+                colorize_js(line + i, end - i, colored);
+            } else {
+                colorize_css(line + i, end - i, colored);
+            }
+            i = end;
+            if (end < len) {
+                html_mode = HTML_TEXT;   /* the closing tag follows */
+            }
+            continue;
+        }
+
+        if (html_mode == HTML_COMMENT) {
+            size_t j = i;
+            while (j + 2 < len && !(line[j] == '-' && line[j + 1] == '-' && line[j + 2] == '>')) {
+                j++;
+            }
+            if (j + 2 < len) {
+                j += 3;
+                html_mode = HTML_TEXT;
+            } else {
+                j = len;
+            }
+            print_token(colored, COL_COMMENT, line + i, j - i);
+            i = j;
+            continue;
+        }
+
+        if (html_mode == HTML_TAG) {
+            if (html_quote != 0) {               /* attribute value */
+                size_t j = i;
+                while (j < len && line[j] != html_quote) {
+                    j++;
+                }
+                if (j < len) {
+                    j++;
+                    html_quote = 0;
+                }
+                print_token(colored, COL_STRING, line + i, j - i);
+                i = j;
+                continue;
+            }
+            if (c == ' ' || c == '\t') {
+                emit(&c, 1);
+                i++;
+                continue;
+            }
+            if (c == '>' || (c == '/' && i + 1 < len && line[i + 1] == '>')) {
+                size_t n = (c == '/') ? 2 : 1;
+                print_token(colored, COL_TAG, line + i, n);
+                i += n;
+                html_mode = (c == '>') ? html_after_tag : HTML_TEXT;
+                if (html_mode == HTML_SCRIPT) {
+                    colorize_js_reset();
+                } else if (html_mode == HTML_STYLE) {
+                    colorize_css_reset();
+                }
+                html_after_tag = HTML_TEXT;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                html_quote = c;
+                print_token(colored, COL_STRING, line + i, 1);
+                i++;
+                continue;
+            }
+            if (c == '=') {
+                print_token(colored, COL_PUNCT, line + i, 1);
+                i++;
+                /* Unquoted value: up to a space or '>'. */
+                if (i < len && line[i] != '"' && line[i] != '\'' && line[i] != ' ' && line[i] != '>') {
+                    size_t start = i;
+                    while (i < len && line[i] != ' ' && line[i] != '\t' && line[i] != '>') {
+                        i++;
+                    }
+                    print_token(colored, COL_STRING, line + start, i - start);
+                }
+                continue;
+            }
+            size_t start = i;                    /* attribute name */
+            while (i < len && line[i] != ' ' && line[i] != '\t' && line[i] != '=' &&
+                   line[i] != '>' && line[i] != '"' && line[i] != '\'' &&
+                   !(line[i] == '/' && i + 1 < len && line[i + 1] == '>')) {
+                i++;
+            }
+            if (i == start) {
+                emit(line + i, 1);
+                i++;
+                continue;
+            }
+            print_token(colored, COL_VARIABLE, line + start, i - start);
+            continue;
+        }
+
+        /* Text. */
+        if (c == '<' && i + 3 < len && strncmp(line + i, "<!--", 4) == 0) {
+            html_mode = HTML_COMMENT;
+            continue;
+        }
+        if (c == '<' && i + 1 < len &&
+            (isalpha((unsigned char)line[i + 1]) || line[i + 1] == '!' ||
+             (line[i + 1] == '/' && i + 2 < len && isalpha((unsigned char)line[i + 2])))) {
+            size_t start = i++;
+            int closing = 0;
+            if (line[i] == '/' || line[i] == '!') {
+                closing = (line[i] == '/');
+                i++;
+            }
+            print_token(colored, COL_TAG, line + start, i - start);
+            size_t name = i;
+            while (i < len && (isalnum((unsigned char)line[i]) || line[i] == '-' || line[i] == ':' ||
+                               line[i] == '_')) {
+                i++;
+            }
+            print_token(colored, COL_KEYWORD, line + name, i - name);
+            size_t n = i - name;
+            html_after_tag = HTML_TEXT;
+            if (!closing && n == 6 && _strnicmp(line + name, "script", 6) == 0) {
+                html_after_tag = HTML_SCRIPT;
+            } else if (!closing && n == 5 && _strnicmp(line + name, "style", 5) == 0) {
+                html_after_tag = HTML_STYLE;
+            }
+            html_mode = HTML_TAG;
+            continue;
+        }
+        if (c == '&') {                          /* entity: &amp; &#160; */
+            size_t j = i + 1;
+            while (j < len && (isalnum((unsigned char)line[j]) || line[j] == '#') && j - i < 32) {
+                j++;
+            }
+            if (j < len && line[j] == ';' && j > i + 1) {
+                print_token(colored, COL_KEYWORD, line + i, j + 1 - i);
+                i = j + 1;
+                continue;
+            }
+        }
+        {
+            size_t start = i++;
+            while (i < len && line[i] != '<' && line[i] != '&') {
+                i++;
+            }
+            emit(line + start, i - start);       /* plain text */
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------
+ * PHP (.php, .phtml)
+ *
+ * A PHP file is HTML with PHP code between <?php (or <?=, <?) and ?>: the
+ * HTML parts are colored by the HTML colorizer (with its CSS and
+ * JavaScript), the code parts as in VS Code Dark+:
+ *   - control flow (if, foreach, return, match, include, require...)
+ *     purple; other keywords (function, class, public, new, echo, array,
+ *     true, null...) blue; keywords are case-insensitive, as in PHP;
+ *   - variables ($name) light blue, $this blue; properties after ->;
+ *   - functions, methods and calls yellow; class names (after class,
+ *     new, extends, implements, before ::, attributes #[...]) teal;
+ *   - strings '...' and "..." (also over several lines) with escapes and,
+ *     in "..." and heredocs, $variables and {$expressions}; heredoc and
+ *     nowdoc <<<EOT ... EOT; numbers; comments //, # and block comments.
+ * ---------------------------------------------------------------------- */
+
+/* Control flow and file inclusion (purple in Dark+). */
+static const char *const php_control[] = {
+    "if", "else", "elseif", "endif", "while", "endwhile", "do", "for",
+    "endfor", "foreach", "endforeach", "switch", "endswitch", "case",
+    "default", "break", "continue", "return", "try", "catch", "finally",
+    "throw", "match", "yield", "goto", "include", "include_once",
+    "require", "require_once"
+};
+
+/* Other keywords, built-in types and constants (blue in Dark+). */
+static const char *const php_keywords[] = {
+    "function", "fn", "class", "interface", "trait", "enum", "extends",
+    "implements", "new", "public", "private", "protected", "static",
+    "abstract", "final", "readonly", "const", "var", "echo", "print",
+    "namespace", "use", "as", "instanceof", "insteadof", "global", "array",
+    "list", "isset", "unset", "empty", "true", "false", "null", "self",
+    "parent", "clone", "declare", "and", "or", "xor", "int", "float",
+    "string", "bool", "void", "mixed", "never", "object", "iterable",
+    "callable", "this", "die", "exit", "eval"
+};
+
+/* Keywords after which a class name follows. */
+static const char *const php_type_after[] = {
+    "class", "new", "extends", "implements", "instanceof", "interface",
+    "trait", "enum", "use", "insteadof", "namespace"
+};
+
+static int php_in_code;        /* inside <?php ... ?> */
+static int php_in_comment;     /* a block comment is open */
+static char php_string;        /* open string: '"', '\'', 'h' heredoc, 'n' nowdoc */
+static char php_label[64];     /* label closing the heredoc / nowdoc */
+static int php_expect;         /* 'f' after function, 't' after class... */
+
+static void colorize_php_reset(void)
+{
+    php_in_code = 0;
+    php_in_comment = 0;
+    php_string = 0;
+    php_label[0] = '\0';
+    php_expect = 0;
+    colorize_html_reset();
+    colorize_js_reset();
+    colorize_css_reset();
+}
+
+static int php_name_char(char c)
+{
+    return isalnum((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80;
+}
+
+/* Prints $name (with $this in blue) at line[*j]; returns 0 if not a variable. */
+static int print_php_variable(const char *line, size_t len, size_t *j, int colored)
+{
+    size_t k = *j + 1;
+    if (k >= len || !(isalpha((unsigned char)line[k]) || line[k] == '_' ||
+                      (unsigned char)line[k] >= 0x80)) {
+        return 0;
+    }
+    while (k < len && php_name_char(line[k])) {
+        k++;
+    }
+    int is_this = (k - *j == 5 && strncmp(line + *j + 1, "this", 4) == 0);
+    print_token(colored, is_this ? COL_KEYWORD : COL_VARIABLE, line + *j, k - *j);
+    *j = k;
+    return 1;
+}
+
+/*
+ * Prints a string body from line[*i]. kind: '\'' single-quoted, '"'
+ * double-quoted, 'h' heredoc, 'n' nowdoc (the last two end at a line that
+ * starts with php_label). Returns 1 if the string was closed.
+ */
+static int print_php_string(const char *line, size_t len, size_t *i, char kind, int colored)
+{
+    size_t start = *i;
+    size_t j = *i;
+    int interpolate = (kind == '"' || kind == 'h');
+
+    if (kind == 'h' || kind == 'n') {            /* closing label line */
+        size_t k = j;
+        while (k < len && (line[k] == ' ' || line[k] == '\t')) {
+            k++;
+        }
+        size_t n = strlen(php_label);
+        if (j == 0 && k + n <= len && strncmp(line + k, php_label, n) == 0 &&
+            (k + n == len || !php_name_char(line[k + n]))) {
+            emit(line, k);
+            print_token(colored, COL_STRING, line + k, n);
+            *i = k + n;
+            return 1;
+        }
+    }
+    while (j < len) {
+        char c = line[j];
+        if (c == kind && (kind == '"' || kind == '\'')) {
+            j++;
+            print_token(colored, COL_STRING, line + start, j - start);
+            *i = j;
+            return 1;
+        }
+        if (c == '\\' && j + 1 < len && kind != 'n' &&
+            (kind != '\'' || line[j + 1] == '\'' || line[j + 1] == '\\')) {
+            print_token(colored, COL_STRING, line + start, j - start);
+            print_token(colored, COL_ESCAPE, line + j, 2);
+            j += 2;
+            start = j;
+            continue;
+        }
+        if (interpolate && c == '$') {
+            size_t at = j;
+            print_token(colored, COL_STRING, line + start, j - start);
+            if (print_php_variable(line, len, &j, colored)) {
+                start = j;
+                continue;
+            }
+            j = at;
+            start = at;
+        }
+        if (interpolate && c == '{' && j + 1 < len && line[j + 1] == '$') {
+            print_token(colored, COL_STRING, line + start, j - start);
+            size_t k = j + 1;
+            while (k < len && line[k] != '}') {
+                k++;
+            }
+            print_token(colored, COL_KEYWORD, line + j, 1);
+            print_token(colored, COL_VARIABLE, line + j + 1, k - j - 1);
+            j = k;
+            if (j < len) {
+                print_token(colored, COL_KEYWORD, line + j, 1);
+                j++;
+            }
+            start = j;
+            continue;
+        }
+        j++;
+    }
+    print_token(colored, COL_STRING, line + start, len - start);
+    *i = len;
+    return 0;
+}
+
+/*
+ * Colors PHP code from line[*i] until the end of the line or a closing
+ * ?> (printed; php_in_code is then cleared).
+ */
+static void colorize_php_code(const char *line, size_t len, size_t *pi, int colored)
+{
+    size_t i = *pi;
+
+    if (php_in_comment) {
+        php_in_comment = !print_block_comment(line, len, &i, 0, colored);
+    } else if (php_string != 0) {
+        if (print_php_string(line, len, &i, php_string, colored)) {
+            php_string = 0;
+        }
+    }
+
+    while (i < len) {
+        char c = line[i];
+
+        if (c == ' ' || c == '\t') {
+            emit(&c, 1);
+            i++;
+            continue;
+        }
+
+        /* End of the PHP block. */
+        if (c == '?' && i + 1 < len && line[i + 1] == '>') {
+            print_token(colored, COL_KEYWORD, line + i, 2);
+            i += 2;
+            php_in_code = 0;
+            break;
+        }
+
+        /* Comments: // and # stop at the end of the line or before ?>. */
+        if ((c == '/' && i + 1 < len && line[i + 1] == '/') ||
+            (c == '#' && !(i + 1 < len && line[i + 1] == '['))) {
+            size_t j = i;
+            while (j < len && !(line[j] == '?' && j + 1 < len && line[j + 1] == '>')) {
+                j++;
+            }
+            print_token(colored, COL_COMMENT, line + i, j - i);
+            i = j;
+            continue;
+        }
+        if (c == '/' && i + 1 < len && line[i + 1] == '*') {
+            php_in_comment = !print_block_comment(line, len, &i, 2, colored);
+            continue;
+        }
+
+        /* Attribute #[Route('/home')]: the name in teal. */
+        if (c == '#' && i + 1 < len && line[i + 1] == '[') {
+            print_token(colored, COL_PUNCT, line + i, 2);
+            i += 2;
+            php_expect = 't';
+            continue;
+        }
+
+        /* Heredoc / nowdoc: <<<EOT, <<<"EOT", <<<'EOT'. */
+        if (c == '<' && i + 3 < len && strncmp(line + i, "<<<", 3) == 0) {
+            size_t j = i + 3;
+            while (j < len && line[j] == ' ') {
+                j++;
+            }
+            char q = (j < len && (line[j] == '\'' || line[j] == '"')) ? line[j] : 0;
+            if (q) {
+                j++;
+            }
+            size_t name = j;
+            while (j < len && php_name_char(line[j])) {
+                j++;
+            }
+            if (j > name && j - name < sizeof(php_label)) {
+                memcpy(php_label, line + name, j - name);
+                php_label[j - name] = '\0';
+                if (q && j < len && line[j] == q) {
+                    j++;
+                }
+                print_token(colored, COL_STRING, line + i, j - i);
+                print_token(colored, COL_STRING, line + j, len - j);
+                php_string = (q == '\'') ? 'n' : 'h';
+                i = len;
+                continue;
+            }
+        }
+
+        /* Strings. */
+        if (c == '"' || c == '\'') {
+            print_token(colored, COL_STRING, line + i, 1);
+            i++;
+            if (!print_php_string(line, len, &i, c, colored)) {
+                php_string = c;
+            }
+            php_expect = 0;
+            continue;
+        }
+
+        /* Variable. */
+        if (c == '$') {
+            if (print_php_variable(line, len, &i, colored)) {
+                php_expect = 0;
+                continue;
+            }
+        }
+
+        /* Name: keyword, function, class (also App\Models\User). */
+        if (isalpha((unsigned char)c) || c == '_' || c == '\\' || (unsigned char)c >= 0x80) {
+            size_t start = i;
+            while (i < len && (php_name_char(line[i]) ||
+                               (line[i] == '\\' && i + 1 < len && php_name_char(line[i + 1])))) {
+                i++;
+            }
+            if (i == start) {               /* a lone backslash */
+                print_token(colored, COL_PUNCT, line + i, 1);
+                i++;
+                continue;
+            }
+            size_t n = i - start;
+            const char *w = line + start;
+            size_t k = i;
+            while (k < len && (line[k] == ' ' || line[k] == '\t')) {
+                k++;
+            }
+            char next = k < len ? line[k] : '\0';
+            int arrow = (start >= 2 && line[start - 1] == '>' && line[start - 2] == '-') ||
+                        (start >= 3 && line[start - 1] == '>' && line[start - 2] == '-' && line[start - 3] == '?');
+            int static_member = (start >= 2 && line[start - 1] == ':' && line[start - 2] == ':');
+            int is_static_call = (k + 1 < len && line[k] == ':' && line[k + 1] == ':');
+
+            int color;
+            if (arrow || static_member) {
+                color = (next == '(') ? COL_FUNCTION :
+                        is_constant_name(w, n) ? COL_CONSTANT : COL_VARIABLE;
+            } else if (php_expect == 'f') {
+                color = COL_FUNCTION;
+            } else if (php_expect == 't' && !WORD_IN_CI(php_keywords, w, n)) {
+                color = COL_TYPE;
+            } else if (WORD_IN_CI(php_control, w, n)) {
+                color = COL_CONTROL;
+            } else if (WORD_IN_CI(php_keywords, w, n)) {
+                color = COL_KEYWORD;
+            } else if (is_static_call) {
+                color = COL_TYPE;        /* ClassName:: */
+            } else if (next == '(') {
+                color = COL_FUNCTION;
+            } else if (is_constant_name(w, n)) {
+                color = COL_CONSTANT;
+            } else {
+                color = COL_VARIABLE;
+            }
+            if (!arrow && !static_member) {
+                if (WORD_IN_CI(php_type_after, w, n)) {
+                    php_expect = 't';
+                } else if ((n == 8 && _strnicmp(w, "function", 8) == 0) ||
+                           (n == 2 && _strnicmp(w, "fn", 2) == 0)) {
+                    php_expect = 'f';
+                } else if (php_expect == 't' && next == ',') {
+                    /* implements A, B: keep expecting class names */
+                } else {
+                    php_expect = 0;
+                }
+            }
+            print_token(colored, color, w, n);
+            continue;
+        }
+
+        /* Number: 42, 1_000, 0xFF, 0b101, 3.14, 1e-3. */
+        if (isdigit((unsigned char)c) ||
+            (c == '.' && i + 1 < len && isdigit((unsigned char)line[i + 1]))) {
+            size_t start = i;
+            int hex = (c == '0' && i + 1 < len && (line[i + 1] == 'x' || line[i + 1] == 'X'));
+            int dot = 0;
+            while (i < len) {
+                char d = line[i];
+                if (isalnum((unsigned char)d) || d == '_') {
+                    i++;
+                } else if (d == '.' && !dot && !hex && i + 1 < len && isdigit((unsigned char)line[i + 1])) {
+                    dot = 1;
+                    i++;
+                } else if ((d == '+' || d == '-') && !hex && (line[i - 1] == 'e' || line[i - 1] == 'E')) {
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            print_token(colored, COL_NUMBER, line + start, i - start);
+            continue;
+        }
+
+        /* Run of operators and punctuation (stopping before ?> and #). */
+        {
+            size_t start = i;
+            while (i < len) {
+                char d = line[i];
+                if (d == ' ' || d == '\t' || d == '"' || d == '\'' || d == '$' || d == '#' ||
+                    d == '_' || d == '\\' || isalnum((unsigned char)d) || !ispunct((unsigned char)d)) {
+                    break;
+                }
+                if (d == '?' && i + 1 < len && line[i + 1] == '>' &&
+                    !(i > start && line[i - 1] == '-')) {
+                    break;
+                }
+                if (d == '/' && i + 1 < len && (line[i + 1] == '/' || line[i + 1] == '*')) {
+                    break;
+                }
+                if (d == '<' && i + 2 < len && line[i + 1] == '<' && line[i + 2] == '<' && i > start) {
+                    break;
+                }
+                i++;
+            }
+            if (i == start) {
+                emit(line + i, 1); /* any other byte: print it as is */
+                i++;
+                continue;
+            }
+            print_token(colored, COL_PUNCT, line + start, i - start);
+            if (php_expect == 't' && !(i - start == 1 && line[start] == ',')) {
+                php_expect = 0;
+            }
+        }
+    }
+    *pi = i;
+}
+
+static void colorize_php(const char *line, size_t len, int colored)
+{
+    size_t i = 0;
+    while (i < len) {
+        if (php_in_code) {
+            colorize_php_code(line, len, &i, colored);
+            continue;
+        }
+        /* HTML up to the next <?php, <?= or <? */
+        size_t j = i;
+        while (j + 1 < len && !(line[j] == '<' && line[j + 1] == '?')) {
+            j++;
+        }
+        if (j + 1 >= len) {
+            j = len;
+        }
+        colorize_html(line + i, j - i, colored);
+        i = j;
+        if (i < len) {
+            size_t n = 2;
+            if (i + 5 <= len && _strnicmp(line + i, "<?php", 5) == 0) {
+                n = 5;
+            } else if (i + 2 < len && line[i + 2] == '=') {
+                n = 3;
+            }
+            print_token(colored, COL_KEYWORD, line + i, n);
+            i += n;
+            php_in_code = 1;
+        }
+    }
+}
+
 /*
  * Language table: maps a file extension (matched case-insensitively against
  * the end of the path) to a colorize function. "name" is a human-readable
@@ -3202,6 +4065,11 @@ static const struct Language {
     { ".cs",  "C#",     colorize_cs, colorize_cs_reset },
     { ".csx", "C#",     colorize_cs, colorize_cs_reset },
     { ".go",  "Go",     colorize_go, colorize_go_reset },
+    { ".html", "HTML",  colorize_html, colorize_html_reset },
+    { ".htm", "HTML",   colorize_html, colorize_html_reset },
+    { ".css", "CSS",    colorize_css, colorize_css_reset },
+    { ".php", "PHP",    colorize_php, colorize_php_reset },
+    { ".phtml", "PHP",  colorize_php, colorize_php_reset },
 };
 
 /* Returns the language matching the file extension, or NULL. */

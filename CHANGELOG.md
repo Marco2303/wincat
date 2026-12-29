@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.11.0] - 2026-12-29
+
+### Added
+
+- HTML syntax highlighting for `.html` and `.htm` files: tags, attributes and values (also over several lines), entities and comments; the content of `<style>` is colored as CSS and the content of `<script>` as JavaScript.
+- CSS syntax highlighting for `.css` files: selectors, at-rules and their preludes, properties (also custom properties), values, colors, numbers with units, functions, `!important`, strings and comments; `{ }` blocks are tracked, also inside `@media`.
+- PHP syntax highlighting for `.php` and `.phtml` files: the HTML parts (with their CSS and JavaScript) and the code between `<?php` / `<?=` and `?>`, also inside HTML attributes; case-insensitive keywords, variables, properties, functions, class names and namespaces, attributes, constants, strings with interpolation, heredoc / nowdoc, numbers and comments.
+
 ## [1.10.0] - 2026-12-29
 
 ### Added
@@ -90,6 +98,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.11.0]: https://github.com/Marco2303/wincat/releases/tag/v1.11.0
 [1.10.0]: https://github.com/Marco2303/wincat/releases/tag/v1.10.0
 [1.9.0]: https://github.com/Marco2303/wincat/releases/tag/v1.9.0
 [1.8.0]: https://github.com/Marco2303/wincat/releases/tag/v1.8.0
