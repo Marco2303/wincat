@@ -16,8 +16,6 @@ Current version: **1.0.0** (see [CHANGELOG.md](CHANGELOG.md)).
 - A file that cannot be read is reported and skipped; the other files are still printed.
 - Easy to extend to other languages through a table in the source.
 
-> The program's messages and help text are in Italian; the source code and this documentation are in English.
-
 ## Project structure
 
 ```
@@ -78,10 +76,10 @@ type log.txt | cat -n -            number the lines of standard input
 With several files, each one is preceded by its header and separated from the previous one by a blank line:
 
 ```
---- Contenuto di "main.c" ---
+--- Contents of "main.c" ---
 ...
 
---- Contenuto di "utils.c" ---
+--- Contents of "utils.c" ---
 ...
 ```
 

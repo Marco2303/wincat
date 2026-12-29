@@ -16,6 +16,7 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - Colors in both PowerShell and cmd, enabled automatically on the Windows console; plain text when the output is redirected.
 - Unix-style options: `-n`, `-b`, `-s`, `-E`, `-T`, `-A`, `-q`, `--color[=WHEN]`, `-h`/`--help`, `-V`/`--version`; short options can be combined and `--` ends the options.
 - Unix-style help text, shown also when the program is launched without arguments.
+- All user-facing messages (help, version, errors, file headers) in English.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 

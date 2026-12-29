@@ -13,8 +13,7 @@
  *          build.cmd             (plain cmd, gcc in PATH)
  * Usage:   cat [OPTION]... FILE...   (see "cat --help")
  *
- * Code comments and documentation are in English; the program's user-facing
- * messages and help text are in Italian.
+ * Code, comments, documentation and all user-facing messages are in English.
  *
  * Overview:
  *   - Options are parsed Unix-style: short options can be combined ("-nE"),
@@ -73,7 +72,7 @@ static struct {
     int squeeze_blank;   /* -s: collapse runs of empty lines into one */
     int show_ends;       /* -E: print '$' at the end of each line */
     int show_tabs;       /* -T: print TAB characters as "^I" */
-    int no_header;       /* -q: no "--- Contenuto di ..." header */
+    int no_header;       /* -q: no "--- Contents of ..." header */
     enum ColorMode color;
 } opt = { 0, 0, 0, 0, 0, 0, COLOR_AUTO };
 
@@ -83,50 +82,50 @@ static struct {
 static void print_help(void)
 {
     printf(
-"Uso: " PROGRAM_NAME " [OPZIONE]... FILE...\n"
-"Stampa il contenuto di uno o piu' FILE sullo standard output, uno dopo\n"
-"l'altro, con la sintassi colorata per i sorgenti C/C++ (.c, .cpp).\n"
-"Ogni file e' preceduto da una riga di intestazione con il suo percorso.\n"
+"Usage: " PROGRAM_NAME " [OPTION]... FILE...\n"
+"Print the contents of one or more FILEs to standard output, one after the\n"
+"other, with syntax highlighting for C/C++ sources (.c, .cpp).\n"
+"Each file is preceded by a header line showing its path.\n"
 "\n"
-"Se FILE e' -, legge lo standard input.\n"
+"When FILE is -, read standard input.\n"
 "\n"
-"Opzioni:\n"
-"  -A, --show-all           equivale a -ET\n"
-"  -b, --number-nonblank    numera le righe non vuote; prevale su -n\n"
-"  -E, --show-ends          mostra $ alla fine di ogni riga\n"
-"  -n, --number             numera tutte le righe in output\n"
-"  -q, --no-header          non stampa l'intestazione prima di ogni file\n"
-"  -s, --squeeze-blank      riduce piu' righe vuote consecutive a una sola\n"
-"  -T, --show-tabs          mostra i caratteri TAB come ^I\n"
-"      --color[=QUANDO]     colora la sintassi: QUANDO e' 'auto' (predefinito),\n"
-"                             'always' o 'never'; senza QUANDO vale 'always'\n"
-"  -h, --help               mostra questo aiuto ed esce\n"
-"  -V, --version            mostra le informazioni sulla versione ed esce\n"
+"Options:\n"
+"  -A, --show-all           equivalent to -ET\n"
+"  -b, --number-nonblank    number nonempty output lines, overrides -n\n"
+"  -E, --show-ends          display $ at end of each line\n"
+"  -n, --number             number all output lines\n"
+"  -q, --no-header          do not print the header line before each file\n"
+"  -s, --squeeze-blank      suppress repeated empty output lines\n"
+"  -T, --show-tabs          display TAB characters as ^I\n"
+"      --color[=WHEN]       highlight syntax; WHEN is 'auto' (default),\n"
+"                             'always' or 'never'; without WHEN, 'always'\n"
+"  -h, --help               display this help and exit\n"
+"  -V, --version            output version information and exit\n"
 "\n"
-"Le opzioni brevi si possono combinare (-nE equivale a -n -E); dopo --\n"
-"tutti gli argomenti sono trattati come nomi di file.\n"
+"Short options can be combined (-nE is the same as -n -E); after --, every\n"
+"argument is treated as a file name.\n"
 "\n"
-"Con --color=auto i colori si usano solo se l'output e' la console di\n"
-"Windows (PowerShell o cmd); in un file o in una pipe il testo e' in chiaro.\n"
+"With --color=auto, colors are used only when the output is a Windows\n"
+"console (PowerShell or cmd); output to a file or a pipe is plain text.\n"
 "\n"
-"Esempi:\n"
-"  " PROGRAM_NAME " main.c            mostra main.c con la sintassi colorata\n"
-"  " PROGRAM_NAME " -n a.c b.h        mostra a.c e b.h numerando le righe\n"
-"  " PROGRAM_NAME " -qs note.txt      mostra note.txt senza intestazione e\n"
-"                        senza righe vuote ripetute\n"
+"Examples:\n"
+"  " PROGRAM_NAME " main.c            show main.c with syntax highlighting\n"
+"  " PROGRAM_NAME " -n a.c b.h        show a.c and b.h with line numbers\n"
+"  " PROGRAM_NAME " -qs notes.txt     show notes.txt without header and\n"
+"                        without repeated empty lines\n"
 "  " PROGRAM_NAME " --color=never x.c > out.txt\n"
-"                        salva x.c in out.txt senza codici colore\n"
+"                        save x.c to out.txt without color codes\n"
 "\n"
-"Variabili d'ambiente:\n"
-"  NO_COLOR      se impostata, disattiva i colori con --color=auto\n"
+"Environment:\n"
+"  NO_COLOR      if set, disables colors with --color=auto\n"
 "\n"
-"Stato di uscita:\n"
-"  0  tutti i file sono stati stampati\n"
-"  1  opzione o argomento non valido\n"
-"  2  impossibile aprire almeno un file\n"
-"  3  errore di lettura su almeno un file\n"
+"Exit status:\n"
+"  0  all files were printed\n"
+"  1  invalid option or argument\n"
+"  2  at least one file could not be opened\n"
+"  3  read error on at least one file\n"
 "\n"
-"Sito del progetto: <" PROJECT_URL ">\n");
+"Project home page: <" PROJECT_URL ">\n");
 }
 
 /*
@@ -137,11 +136,11 @@ static void print_version(void)
     printf(
 PROGRAM_NAME " (" PACKAGE_NAME ") " WINCAT_VERSION "\n"
 "Copyright (c) 2026 Marco Tosti.\n"
-"Licenza MIT: <https://opensource.org/licenses/MIT>.\n"
-"Questo e' software libero: puoi modificarlo e ridistribuirlo.\n"
-"Non c'e' ALCUNA GARANZIA, nei limiti permessi dalla legge.\n"
+"License MIT: <https://opensource.org/licenses/MIT>.\n"
+"This is free software: you are free to change and redistribute it.\n"
+"There is NO WARRANTY, to the extent permitted by law.\n"
 "\n"
-"Scritto da Marco Tosti.\n");
+"Written by Marco Tosti.\n");
 }
 
 /*
@@ -154,7 +153,7 @@ static void usage_error(const char *message, const char *argument, const char *h
     if (hint != NULL) {
         fprintf(stderr, "%s\n", hint);
     }
-    fprintf(stderr, "Usare '" PROGRAM_NAME " --help' per ulteriori informazioni.\n");
+    fprintf(stderr, "Try '" PROGRAM_NAME " --help' for more information.\n");
 }
 
 /*
@@ -680,7 +679,7 @@ static int print_file(const char *file_path, int colored)
 
     FILE *file = is_stdin ? stdin : fopen(file_path, "r");
     if (file == NULL) {
-        fprintf(stderr, PROGRAM_NAME ": %s: impossibile aprire il file\n", file_path);
+        fprintf(stderr, PROGRAM_NAME ": %s: cannot open file\n", file_path);
         return EXIT_OPEN_ERROR;
     }
 
@@ -694,7 +693,7 @@ static int print_file(const char *file_path, int colored)
         if (headers_printed++ > 0) {
             putchar('\n');
         }
-        printf("--- Contenuto di \"%s\" ---\n", display_name);
+        printf("--- Contents of \"%s\" ---\n", display_name);
     }
 
     const struct Language *lang = (colored && !is_stdin) ? find_language(file_path) : NULL;
@@ -706,7 +705,7 @@ static int print_file(const char *file_path, int colored)
 
     int result = EXIT_OK;
     if (ferror(file)) {
-        fprintf(stderr, PROGRAM_NAME ": %s: errore di lettura\n", display_name);
+        fprintf(stderr, PROGRAM_NAME ": %s: read error\n", display_name);
         result = EXIT_READ_ERROR;
     }
     if (!is_stdin) {
@@ -747,7 +746,7 @@ int main(int argc, char *argv[])
 {
     const char **files = malloc(sizeof(*files) * (size_t)argc);
     if (files == NULL) {
-        fprintf(stderr, PROGRAM_NAME ": memoria esaurita\n");
+        fprintf(stderr, PROGRAM_NAME ": memory exhausted\n");
         return EXIT_USAGE;
     }
     int file_count = 0;
@@ -791,13 +790,13 @@ int main(int argc, char *argv[])
                 opt.color = COLOR_ALWAYS;
             } else if (strncmp(name, "color=", 6) == 0) {
                 if (parse_color_mode(name + 6, &opt.color) != 0) {
-                    usage_error("argomento non valido per --color:", name + 6,
-                                "Valori ammessi: 'auto', 'always', 'never'.");
+                    usage_error("invalid argument for --color:", name + 6,
+                                "Valid arguments are: 'auto', 'always', 'never'.");
                     free(files);
                     return EXIT_USAGE;
                 }
             } else {
-                usage_error("opzione non riconosciuta", arg, NULL);
+                usage_error("unrecognized option", arg, NULL);
                 free(files);
                 return EXIT_USAGE;
             }
@@ -818,7 +817,7 @@ int main(int argc, char *argv[])
             case 'V': show_version = 1;                  break;
             default: {
                 char bad[2] = { *p, '\0' };
-                usage_error("opzione non valida --", bad, NULL);
+                usage_error("invalid option --", bad, NULL);
                 free(files);
                 return EXIT_USAGE;
             }
