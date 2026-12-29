@@ -1,0 +1,14 @@
+# Build intermediates
+*.o
+*.obj
+
+# Executables: only the distributed build in bin/ is tracked
+*.exe
+!bin/cat.exe
+
+# Local test files
+out*.txt
+sample.*
+
+# Private working notes (not part of the project)
+TASK_tokenize.md
