@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/):
 `MAJOR.MINOR.PATCH`, where MAJOR changes break compatibility, MINOR adds features and PATCH fixes bugs.
 
+## [1.2.0] - 2026-12-29
+
+### Added
+
+- Wildcards in file names: `*` and `?` in the last path component (`cat *.c`, `cat src\*.h`) are expanded by `cat` itself, because cmd and PowerShell pass them unexpanded. Matches are printed in alphabetical order; directories and dot-files (unless the pattern starts with `.`) are skipped; a pattern with no match is an error (exit code 2).
+
 ## [1.1.0] - 2026-12-29
 
 ### Added
@@ -26,5 +32,6 @@ First public release. The executable is distributed as `bin/cat.exe`.
 - `NO_COLOR` environment variable support.
 - `Makefile` and `build.cmd` build scripts.
 
+[1.2.0]: https://github.com/Marco2303/wincat/releases/tag/v1.2.0
 [1.1.0]: https://github.com/Marco2303/wincat/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Marco2303/wincat/releases/tag/v1.0.0

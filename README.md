@@ -4,11 +4,12 @@
 
 The executable is distributed as **`cat.exe`**: a single, self-contained file, with no installation, no DLLs and no configuration files.
 
-Current version: **1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **1.2.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 ## Features
 
 - Prints one or more text files to standard output, each preceded by a header line with its path; `-` reads standard input.
+- Wildcards in file names (`cat *.c`, `cat src\*.h`), expanded by the program itself, so they work in both cmd and PowerShell.
 - Built-in pager (`-l`) that works like Unix `less`: scroll forward and backward, jump to a line, search with highlighted matches.
 - Unix-style options: line numbering, squeezing of blank lines, visible line ends and tabs, combinable short options, `--help` and `--version`.
 - Syntax highlighting for `.c` and `.cpp` files (extension matched case-insensitively).
@@ -62,6 +63,8 @@ cat [OPTION]... FILE...
 
 As in the Unix utilities, short options can be combined (`-nE` is `-n -E`), `--` ends the options (every following argument is a file name) and `-` stands for standard input. Line numbers continue from one file to the next.
 
+A file name may contain the wildcards `*` (any sequence of characters) and `?` (exactly one character) in its last component, for example `*.c`, `test?.txt` or `src\*.h`. Neither cmd nor PowerShell expands wildcards for external programs, so `cat` does it itself: the matching files are printed in alphabetical order (case-insensitive), directories are skipped and, as in Unix shells, names beginning with `.` match only a pattern beginning with `.`. A pattern that matches no file is reported as an error (exit code 2); the other arguments are still printed. Wildcards in directory names (`src*\*.c`) are not supported.
+
 Launched **without arguments**, or with `-h` / `--help`, the program prints the full help text and exits with code 0.
 
 Examples:
@@ -70,6 +73,7 @@ Examples:
 cat main.c                         show main.c with syntax highlighting
 cat -n main.c utils.c utils.h      show three files with line numbers
 cat -qs notes.txt                  no header, no repeated blank lines
+cat *.c *.h                        show all C sources and headers in the current directory
 cat -l -n main.c utils.c           browse two files in the pager, with line numbers
 cat -A script.c                    show tabs as ^I and line ends as $
 cat --color=never x.c > out.txt    save x.c without color codes
@@ -124,7 +128,7 @@ When the output is not a console (redirected to a file or a pipe), `-l` is ignor
 |------|---------|
 | 0    | Every file was printed (or help/version printed) |
 | 1    | Invalid option or argument |
-| 2    | At least one file could not be opened |
+| 2    | At least one file could not be opened, or a wildcard pattern matched no file |
 | 3    | A read error occurred while reading at least one file |
 
 When several errors occur while printing files, the highest code is returned.

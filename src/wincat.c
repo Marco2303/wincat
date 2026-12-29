@@ -29,6 +29,8 @@
  *     added by appending entries.
  *   - All file output goes through out_write(); with -l it is captured in
  *     memory and shown by a built-in pager modeled on Unix "less".
+ *   - Wildcards in file names (*.c) are expanded by the program itself,
+ *     because cmd and PowerShell pass them unexpanded.
  *   - On Windows the program turns on ENABLE_VIRTUAL_TERMINAL_PROCESSING so
  *     that both PowerShell and cmd interpret the ANSI color codes.
  *   - The executable is self-contained: no external files are needed.
@@ -54,7 +56,7 @@
 /* Version information (Semantic Versioning, see CHANGELOG.md). */
 #define PROGRAM_NAME    "cat"
 #define PACKAGE_NAME    "wincat"
-#define WINCAT_VERSION  "1.1.0"
+#define WINCAT_VERSION  "1.2.0"
 #define PROJECT_URL     "https://github.com/Marco2303/wincat"
 
 /* Exit codes. */
@@ -110,6 +112,11 @@ static void print_help(void)
 "Short options can be combined (-nE is the same as -n -E); after --, every\n"
 "argument is treated as a file name.\n"
 "\n"
+"FILE may contain the wildcards * (any characters) and ? (one character)\n"
+"in its last component, as in *.c or src\\*.h: the matching files are shown\n"
+"in alphabetical order. Wildcards are expanded by cat itself, so they work\n"
+"in both cmd and PowerShell.\n"
+"\n"
 "With --color=auto, colors are used only when the output is a Windows\n"
 "console (PowerShell or cmd); output to a file or a pipe is plain text.\n"
 "\n"
@@ -123,6 +130,8 @@ static void print_help(void)
 "  " PROGRAM_NAME " main.c            show main.c with syntax highlighting\n"
 "  " PROGRAM_NAME " -n a.c b.h        show a.c and b.h with line numbers\n"
 "  " PROGRAM_NAME " -l -n main.c      browse main.c with line numbers\n"
+"  " PROGRAM_NAME " *.c *.h           show all C sources and headers in the\n"
+"                        current directory\n"
 "  " PROGRAM_NAME " -qs notes.txt     show notes.txt without header and\n"
 "                        without repeated empty lines\n"
 "  " PROGRAM_NAME " --color=never x.c > out.txt\n"
@@ -134,7 +143,7 @@ static void print_help(void)
 "Exit status:\n"
 "  0  all files were printed\n"
 "  1  invalid option or argument\n"
-"  2  at least one file could not be opened\n"
+"  2  at least one file could not be opened, or a pattern matched no file\n"
 "  3  read error on at least one file\n"
 "\n"
 "Project home page: <" PROJECT_URL ">\n");
@@ -794,6 +803,147 @@ static int print_file(const char *file_path, int colored)
         fclose(file);
     }
     return result;
+}
+
+/* ------------------------------------------------------------------------
+ * Wildcard expansion ("*.c", "src\*.h", "test?.txt")
+ *
+ * On Unix the shell expands wildcards before the program starts. Neither
+ * cmd nor PowerShell does this for external programs, so cat expands them
+ * itself: '*' matches any sequence of characters, '?' exactly one. Wildcards
+ * are allowed only in the last path component; matching is case-insensitive
+ * as in the Windows file system. Directories are skipped, and, as in Unix
+ * shells, names beginning with '.' match only a pattern beginning with '.'.
+ * Matches are printed in alphabetical order.
+ * ------------------------------------------------------------------------ */
+
+/* MinGW: disable the runtime's own argument globbing, cat does it itself. */
+#ifdef __MINGW32__
+int _dowildcard = 0;
+#endif
+
+#ifdef _WIN32
+#define EXPAND_WILDCARDS 1
+#else
+#define EXPAND_WILDCARDS 0 /* the shell has already expanded them */
+#endif
+
+static int has_wildcard(const char *arg)
+{
+    return strpbrk(arg, "*?") != NULL;
+}
+
+/* Case-insensitive match of name against pattern ('*' and '?'). */
+static int wild_match(const char *pattern, const char *name)
+{
+    const char *star = NULL;  /* position after the last '*' seen */
+    const char *resume = NULL; /* name position to retry from */
+
+    while (*name != '\0') {
+        if (*pattern == '*') {
+            star = ++pattern;
+            resume = name;
+        } else if (*pattern == '?' ||
+                   tolower((unsigned char)*pattern) == tolower((unsigned char)*name)) {
+            pattern++;
+            name++;
+        } else if (star != NULL) {
+            pattern = star;   /* let the last '*' absorb one more char */
+            name = ++resume;
+        } else {
+            return 0;
+        }
+    }
+    while (*pattern == '*') {
+        pattern++;
+    }
+    return *pattern == '\0';
+}
+
+static int compare_names(const void *a, const void *b)
+{
+    return _stricmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/*
+ * Prints every file matching the wildcard pattern. *printed is increased by
+ * the number of files printed. Returns EXIT_OK, or EXIT_OPEN_ERROR when no
+ * file matches, or the worst result of print_file().
+ */
+static int print_pattern(const char *pattern, int colored, int *printed)
+{
+    /* Split "dir\name": wildcards are expanded in the name part only. */
+    const char *base = pattern;
+    for (const char *p = pattern; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\' || *p == ':') {
+            base = p + 1;
+        }
+    }
+    size_t dir_len = (size_t)(base - pattern);
+    if (memchr(pattern, '*', dir_len) != NULL ||
+        memchr(pattern, '?', dir_len) != NULL) {
+        fprintf(stderr, PROGRAM_NAME ": %s: wildcards are supported only in "
+                "the file name, not in directory names\n", pattern);
+        return EXIT_OPEN_ERROR;
+    }
+
+    char **names = NULL;
+    size_t count = 0, capacity = 0;
+
+#ifdef _WIN32
+    WIN32_FIND_DATAA data;
+    HANDLE find = FindFirstFileA(pattern, &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const char *name = data.cFileName;
+            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                (name[0] == '.' && base[0] != '.') ||
+                /* FindFirstFile also matches 8.3 short names ("*.htm"
+                   finds "x.html"): check the long name again. */
+                !wild_match(base, name)) {
+                continue;
+            }
+            if (count == capacity) {
+                capacity = capacity ? capacity * 2 : 16;
+                char **grown = realloc(names, capacity * sizeof(*names));
+                if (grown == NULL) {
+                    break;
+                }
+                names = grown;
+            }
+            char *path = malloc(dir_len + strlen(name) + 1);
+            if (path == NULL) {
+                break;
+            }
+            memcpy(path, pattern, dir_len);
+            strcpy(path + dir_len, name);
+            names[count++] = path;
+        } while (FindNextFileA(find, &data));
+        FindClose(find);
+    }
+#endif
+
+    if (count == 0) {
+        fprintf(stderr, PROGRAM_NAME ": %s: no files match\n", pattern);
+        free(names);
+        return EXIT_OPEN_ERROR;
+    }
+
+    qsort(names, count, sizeof(*names), compare_names);
+
+    int worst = EXIT_OK;
+    for (size_t i = 0; i < count; i++) {
+        int result = print_file(names[i], colored);
+        if (result == EXIT_OK || result == EXIT_READ_ERROR) {
+            (*printed)++;
+        }
+        if (result > worst) {
+            worst = result;
+        }
+        free(names[i]);
+    }
+    free(names);
+    return worst;
 }
 
 /* ------------------------------------------------------------------------
@@ -1663,8 +1813,17 @@ int main(int argc, char *argv[])
     capturing = use_pager;
 
     int exit_code = EXIT_OK;
+    int printed = 0; /* files printed, after wildcard expansion */
     for (int f = 0; f < file_count; f++) {
-        int result = print_file(files[f], colored);
+        int result;
+        if (EXPAND_WILDCARDS && strcmp(files[f], "-") != 0 && has_wildcard(files[f])) {
+            result = print_pattern(files[f], colored, &printed);
+        } else {
+            result = print_file(files[f], colored);
+            if (result != EXIT_OPEN_ERROR) {
+                printed++;
+            }
+        }
         if (result > exit_code) {
             exit_code = result;
         }
@@ -1673,11 +1832,11 @@ int main(int argc, char *argv[])
     if (use_pager) {
         capturing = 0;
         char title[300];
-        if (file_count == 1) {
+        if (file_count == 1 && !(EXPAND_WILDCARDS && has_wildcard(files[0]))) {
             snprintf(title, sizeof(title), "%s",
                      strcmp(files[0], "-") == 0 ? "(standard input)" : files[0]);
         } else {
-            snprintf(title, sizeof(title), "%d files", file_count);
+            snprintf(title, sizeof(title), "%d files", printed);
         }
         const char *text = capture.data != NULL ? capture.data : "";
         if (!pager_show(text, capture.len, title)) {
