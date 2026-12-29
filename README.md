@@ -6,6 +6,10 @@ The executable is distributed as **`cat.exe`**: a single, self-contained file, w
 
 Current version: **1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
+![wincat pager in Windows PowerShell: four C files open in tabs, with syntax highlighting](docs/screenshot-pager-tabs.png)
+
+*`cat -l *.c` in Windows PowerShell: the pager with one tab per file and C syntax highlighting.*
+
 ## Features
 
 - Prints one or more text files to standard output, each preceded by a header line with its path; `-` reads standard input.
@@ -24,6 +28,8 @@ Current version: **1.3.0** (see [CHANGELOG.md](CHANGELOG.md)).
 .
 ├── bin/
 │   └── cat.exe      ready-to-use Windows executable
+├── docs/
+│   └── screenshot-pager-tabs.png   screenshot used in this README
 ├── src/
 │   └── wincat.c     source code
 ├── Makefile         build with make (MSYS2 / POSIX make)
